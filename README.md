@@ -175,11 +175,59 @@ launch NavigationStack {
 ```node
 node MyNode {
     lifecycle: managed  # Enables lifecycle management
-    
-    on_init { ... }
-    on_shutdown { ... }
+
+    on_init -> { ... }
+    on_shutdown -> { ... }
 }
 ```
+
+A managed node creates its publishers, subscriptions, services and actions in
+`on_configure` (publishers are lifecycle publishers that only publish while
+the node is active) and destroys them in `on_cleanup`. The NOS `on_shutdown`
+callback runs on the ROS 2 shutdown transition; in the generated class it is
+called `on_user_shutdown` because `on_shutdown(state)` is the transition
+callback itself. A `lifecycle manager` block in a launch starts
+`nav2_lifecycle_manager`, which configures and activates the listed nodes.
+
+### 5. Launch Details
+
+```node
+launch Robot {
+    arguments {
+        speed: float = 1.5 @description("Max speed in m/s")
+    }
+    group base @namespace("base") {
+        driver: Driver { parameters: { max_speed: speed } }      # this package
+        lidar: Lidar { } @ros_package("vendor_lidar") @executable("lidar_node")
+    }
+    container vision @container("vision_container") {
+        rect: RectifyNode @load_component @ros_package("image_proc")
+    }
+    include Other { args: { speed: 2.0 } }                       # another NOS launch here
+    include "nav2_bringup/launch/navigation_launch.py" { }     # <package>/<path in share>
+    include "extra.launch.py" { }                                # this package's launch/ folder
+}
+```
+
+* Node instances launch `<package>`/`<snake_case type>_node`, the console
+  script generated for that node type. Use `@ros_package`/`@executable` for
+  nodes from other packages; composable components always need
+  `@ros_package` (and optionally `@plugin`, default `<package>::<Type>`).
+* Launch argument defaults and include arguments are passed as strings, as
+  ROS 2 launch requires. Referring to an argument by name (`speed`) uses its
+  `LaunchConfiguration`.
+
+### 6. Types and Values
+
+* `duration` values (`5s`, `250ms`, `10us`, `1ns`) become float seconds,
+  because ROS 2 parameters and launch values cannot hold `Duration` objects.
+* Parameters can be `bool`, `int`, `float`, `string`, `duration`, a `list<>`
+  of those, or a `struct` of those; other types are rejected at compile time.
+* Interface types must be qualified (`std_msgs::String`); the generated code
+  imports each type explicitly.
+* Names that are Python keywords (e.g. a parameter `class`) get a trailing
+  underscore in Python (`self.class_`, `${class}`); the ROS name is unchanged.
+* QoS: `@qos(reliable|best_effort, volatile|transient_local, keep_last|keep_all, depth=10)`.
 
 ## Compilation Pipeline
 
@@ -243,7 +291,15 @@ pytest --cov=nos --cov-report=term-missing
 
 # Run specific test file
 pytest tests/unit/test_ast_builder.py
+
+# System tests only: compile examples/ and the docs examples with the CLI,
+# lint the output and run the generated nodes and launch files
+pytest tests/system
 ```
+
+The system tests run generated code against the ROS 2 test doubles in
+[`tests/ros_stubs`](tests/ros_stubs/README.md), so they need no ROS
+installation. The example programs live in [`examples/`](examples/).
 
 ### Code Style
 
