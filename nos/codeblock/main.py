@@ -430,7 +430,7 @@ HTML_CONTENT = """<!DOCTYPE html>
             <span class="editor-title">Prototype Editor</span>
         </div>
         <div class="header-actions">
-            <button class="btn-secondary" onclick="exportNOSFile()">💾 Save .nos</button>
+            <button class="btn-secondary" onclick="exportNOSFile()">💾 Save .node</button>
             <button class="btn-primary" onclick="compilePackage()">⚡ Compile & Build</button>
         </div>
     </header>
@@ -467,7 +467,7 @@ HTML_CONTENT = """<!DOCTYPE html>
         <!-- Code Preview -->
         <div class="preview-panel">
             <div class="preview-header">
-                <span class="preview-title">Generated DSL Code (.nos)</span>
+                <span class="preview-title">Generated DSL Code (.node)</span>
                 <button class="btn-secondary" style="padding: 4px 8px; font-size: 11px;" onclick="copyCodeToClipboard()">📋 Copy</button>
             </div>
             <div class="preview-body">
@@ -903,10 +903,10 @@ HTML_CONTENT = """<!DOCTYPE html>
             }
             
             let pkgBlock = activeBlocks.find(b => b.type === 'package');
-            let filename = "estimating_example.nos";
+            let filename = "estimating_example.node";
             if (pkgBlock) {
                 const name = pkgBlock.fields.find(f => f.name === 'name').value;
-                filename = `${name}.nos`;
+                filename = `${name}.node`;
             }
 
             fetch('/api/save', {
@@ -990,10 +990,12 @@ class CodeBlockHandler(http.server.BaseHTTPRequestHandler):
 
         if self.path == "/api/save":
             code = params.get("code", "")
-            filename = params.get("filename", "estimating_example.nos")
-            
+            filename = params.get("filename") or "estimating_example.node"
+
             try:
-                filepath = Path(os.getcwd()) / filename
+                # NOS sources always use the .node extension; keep only the
+                # base name so the editor cannot write outside the cwd.
+                filepath = Path(os.getcwd()) / Path(filename).with_suffix(".node").name
                 filepath.write_text(code, encoding="utf-8")
                 
                 self.send_response(200)
@@ -1007,7 +1009,7 @@ class CodeBlockHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_response(500)
                 self.end_headers()
-                self.wfile.write(json.dumps({"success": false, "error": str(e)}).encode("utf-8"))
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
 
         elif self.path == "/api/compile":
             code = params.get("code", "")
@@ -1016,7 +1018,7 @@ class CodeBlockHandler(http.server.BaseHTTPRequestHandler):
             try:
                 # Compile string directly
                 pipeline = Pipeline()
-                result = pipeline.compile_string(code)
+                result = pipeline.compile_string(code, "<codeblock>.node")
                 
                 if result.success:
                     # Write files to target output directory
@@ -1046,7 +1048,7 @@ class CodeBlockHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_response(500)
                 self.end_headers()
-                self.wfile.write(json.dumps({"success": false, "errors": [str(e)]}).encode("utf-8"))
+                self.wfile.write(json.dumps({"success": False, "errors": [str(e)]}).encode("utf-8"))
 
 def main():
     try:

@@ -2,7 +2,7 @@
     "name": "vscode-nos",
     "displayName": "NOS Language Support",
     "description": "Syntax highlighting and language support for the Node Orchestration System (NOS) DSL.",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "publisher": "nos-team",
     "engines": {
         "vscode": "^1.60.0"
@@ -19,9 +19,7 @@
                     "nos"
                 ],
                 "extensions": [
-                    ".nos",
-                    ".node",
-                    ".interface"
+                    ".node"
                 ],
                 "configuration": "./language-configuration.json"
             }

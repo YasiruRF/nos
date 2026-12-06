@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- NOS source files use the `.node` extension only. The CLI now rejects `.nos`
+  and `.interface` files with an "Invalid file type" error, the codeblock
+  editor saves `.node` files, and the VS Code extension associates only `.node`.
+
 ## [0.1.0] - 2026-04-20
 
 ### Phase 1: Core Language Implementation

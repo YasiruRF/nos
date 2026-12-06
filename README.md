@@ -72,7 +72,7 @@ NOS allows you to define, compile, and run ROS2 nodes directly.
 
 ### 1. Create `circle.node`
 
-```nos
+```node
 package turtlesim_example
 version "0.1.0"
 depends: ["rclpy", "geometry_msgs"]
@@ -131,15 +131,16 @@ tests/                # Test suite
 
 ## File Extensions
 
-- `.nos` - System definition files (packages, imports, launch declarations)
-- `.node` - Node component definitions
-- `.interface` - Message/service/action interface definitions
+NOS source files use the `.node` extension, and only that extension: a single
+`.node` file holds the package declaration, imports, node definitions and launch
+declarations. The compiler rejects any other extension (including the old
+`.nos` and `.interface`) with an error.
 
 ## Key Features
 
 ### 1. Declarative Parameters
 
-```nos
+```node
 parameters {
     max_velocity: float = 1.0 @range(0.0, 5.0) @unit("m/s")
     enable_filter: bool = true
@@ -148,7 +149,7 @@ parameters {
 
 ### 2. Type-Safe Topics
 
-```nos
+```node
 subscriptions {
     scan: sensor_msgs::LaserScan @topic("/scan")
 }
@@ -160,7 +161,7 @@ publications {
 
 ### 3. Launch File Generation
 
-```nos
+```node
 launch NavigationStack {
     group sensors @namespace("sensors") {
         lidar: LidarDriver { ... }
@@ -171,7 +172,7 @@ launch NavigationStack {
 
 ### 4. Lifecycle Integration
 
-```nos
+```node
 node MyNode {
     lifecycle: managed  # Enables lifecycle management
     
@@ -223,7 +224,7 @@ nos input.node -v
 nos input.node --dry-run
 
 # Multiple files
-nos file1.node file2.nos -o generated/
+nos file1.node file2.node -o generated/
 
 # Show version
 nos --version

@@ -78,7 +78,7 @@ class CompilerPipeline:
 
     Usage:
         >>> pipeline = CompilerPipeline()
-        >>> result = pipeline.compile_file("input.nos")
+        >>> result = pipeline.compile_file("input.node")
         >>> if result.success:
         ...     pipeline.write_outputs(result, "output_dir/")
         ...     print(f"Generated {len(result.files)} files")
@@ -111,7 +111,7 @@ class CompilerPipeline:
         """Compile a single NOS source file.
 
         Args:
-            file_path: Path to .nos, .node, or .interface file
+            file_path: Path to a .node source file
 
         Returns:
             CompilationResult with generated files or errors
@@ -218,7 +218,7 @@ class CompilerPipeline:
         """Parse a source file into AST using ANTLR4.
 
         Args:
-            file_path: Path to .nos, .node, or .interface file
+            file_path: Path to a .node source file
 
         Returns:
             Root AST node or None if parsing fails

@@ -11,6 +11,9 @@ from pathlib import Path
 
 from .pipeline import CompilerPipeline, CompilationResult
 
+# The only accepted extension for NOS source files.
+SOURCE_EXTENSION = '.node'
+
 
 def create_parser() -> argparse.ArgumentParser:
     """Create argument parser for the CLI."""
@@ -22,7 +25,7 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         'files',
         nargs='+',
-        help='NOS source files (.nos, .node, .interface)'
+        help='NOS source files (.node)'
     )
 
     parser.add_argument(
@@ -109,21 +112,45 @@ def format_result(result: CompilationResult, file_path: str) -> str:
     return "\n".join(lines)
 
 
-def setup_vscode_extension():
-    """Auto-install/update VS Code syntax highlighting extension if not present."""
+def _extension_version(ext_dir: Path) -> str:
+    """Return the version in an extension's package.json ('' if unreadable)."""
     try:
+        import json
+        return json.loads((ext_dir / "package.json").read_text(encoding="utf-8")).get("version", "")
+    except Exception:
+        return ""
+
+
+def setup_vscode_extension():
+    """Install or update the VS Code syntax highlighting extension.
+
+    The copy is refreshed whenever the packaged extension's version differs
+    from the installed one, so changes such as the file association
+    (``.node`` only) reach users who installed an older copy.
+    """
+    try:
+        import shutil
         home = Path.home()
         vscode_ext_dir = home / ".vscode" / "extensions" / "vscode-nos"
-        
+
         # Locate the packaged extensions folder inside the nos package
         src_ext_dir = Path(__file__).parent.parent / "extensions" / "vscode-nos"
-        
-        if src_ext_dir.exists():
-            if not vscode_ext_dir.exists():
-                import shutil
-                vscode_ext_dir.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src_ext_dir, vscode_ext_dir)
-                print("[NOS] VS Code syntax highlighting extension auto-installed successfully!")
+
+        if not src_ext_dir.exists():
+            return
+        if vscode_ext_dir.is_symlink():
+            # A developer linked their checkout; leave it alone.
+            return
+        if vscode_ext_dir.exists():
+            if _extension_version(vscode_ext_dir) == _extension_version(src_ext_dir):
+                return
+            shutil.rmtree(vscode_ext_dir)
+            action = "updated"
+        else:
+            vscode_ext_dir.parent.mkdir(parents=True, exist_ok=True)
+            action = "auto-installed"
+        shutil.copytree(src_ext_dir, vscode_ext_dir)
+        print(f"[NOS] VS Code syntax highlighting extension {action} successfully!")
     except Exception:
         # Ignore errors if VS Code is not installed or permissions are strict
         pass
@@ -148,8 +175,11 @@ def main(args: list = None) -> int:
         path = Path(f)
         if not path.exists():
             invalid_files.append(f"File not found: {f}")
-        elif not path.suffix in ['.nos', '.node', '.interface']:
-            invalid_files.append(f"Invalid file type: {f}")
+        elif path.suffix != SOURCE_EXTENSION:
+            invalid_files.append(
+                f"Invalid file type: {f} (NOS source files must use the "
+                f"'{SOURCE_EXTENSION}' extension)"
+            )
 
     if invalid_files:
         for error in invalid_files:
