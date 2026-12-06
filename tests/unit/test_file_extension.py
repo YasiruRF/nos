@@ -132,7 +132,8 @@ def test_no_nos_extension_left_in_sources():
         if not path.is_file() or path.suffix not in {".py", ".md", ".json"}:
             continue
         rel = path.relative_to(REPO_ROOT)
-        if rel.parts[0] in {".git", "build", "dist"} or "egg-info" in rel.parts[0] \
+        if any(part.startswith(".") or part in {"build", "dist", "venv", "site-packages"}
+               or part.endswith(".egg-info") for part in rel.parts[:-1]) \
                 or rel.name in allowed or rel == Path("tests/unit/test_file_extension.py"):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
