@@ -27,6 +27,7 @@ setup(
             "black>=22.0.0",
             "mypy>=0.950",
             "flake8>=4.0.0",
+            "pyflakes>=2.5.0",
         ]
     },
     entry_points={
