@@ -646,7 +646,11 @@ class ReferenceResolver(ASTVisitor):
         valid_constraints = {
             'range', 'one_of', 'min', 'max', 'pattern',
             'description', 'dynamic', 'computed', 'validate',
-            'topic', 'qos', 'service', 'when', 'delay'
+            'topic', 'qos', 'service', 'when', 'delay',
+            # communication options consumed by the Python generator
+            'client', 'reentrant',
+            # launch: where a node instance / composable component comes from
+            'ros_package', 'executable', 'plugin'
         }
 
         if node.name not in valid_constraints:
@@ -656,6 +660,32 @@ class ReferenceResolver(ASTVisitor):
                 "W020"
             )
 
+        if node.name == 'qos':
+            self._check_qos(node)
+            return
+
         # Visit constraint arguments
         for arg in node.arguments:
             self.visit(arg)
+        for arg in node.named_arguments.values():
+            self.visit(arg)
+
+    QOS_WORDS = {'reliable', 'best_effort', 'volatile', 'transient_local', 'keep_last', 'keep_all'}
+
+    def _check_qos(self, node: nodes.Constraint) -> None:
+        """@qos takes policy words and an optional depth=<int>."""
+        for arg in node.arguments:
+            if not (isinstance(arg, nodes.IdentifierExpression) and arg.name in self.QOS_WORDS):
+                self.analyzer._add_error(
+                    f"Unknown @qos setting; expected one of {', '.join(sorted(self.QOS_WORDS))} "
+                    f"or depth=<int>",
+                    arg.location,
+                    "E021"
+                )
+        for key, value in node.named_arguments.items():
+            if key != 'depth' or not (isinstance(value, nodes.LiteralExpression) and value.literal_type == 'int'):
+                self.analyzer._add_error(
+                    f"Unknown @qos argument '{key}'; only depth=<int> is supported",
+                    value.location,
+                    "E021"
+                )

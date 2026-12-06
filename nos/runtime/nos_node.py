@@ -71,45 +71,79 @@ class NOSNode(Node):
 class NOSLifecycleNode(LifecycleNode):
     """Base class for NOS-generated lifecycle nodes.
 
-    Extends standard ROS2 LifecycleNode with NOS-specific
-    features and simplified lifecycle management.
+    Generated subclasses provide ``_setup_communications`` (publishers are
+    lifecycle publishers) and ``_teardown_communications``. This class wires
+    them to the ROS 2 lifecycle transitions:
+
+    * ``on_configure``  -> create publishers/subscriptions/services/actions
+    * ``on_activate``   -> activate lifecycle publishers (rclpy default)
+    * ``on_deactivate`` -> deactivate lifecycle publishers (rclpy default)
+    * ``on_cleanup``    -> destroy them again
+    * ``on_shutdown``   -> run the user's ``on_user_shutdown`` hook, then
+      destroy them if the node was still configured
+
+    The user's NOS ``on_shutdown`` callback is generated as
+    ``on_user_shutdown`` because ``on_shutdown(state)`` is the ROS 2
+    transition callback.
     """
 
     def __init__(self, node_name: str, **kwargs):
         super().__init__(node_name, **kwargs)
         self._nos_configured = False
 
-    def on_init(self) -> None:
-        """Called after node creation, before configuration.
+    # -- user hooks -------------------------------------------------------
 
-        Override in subclass to perform initialization.
-        """
+    def on_init(self) -> None:
+        """Called after node creation, before configuration."""
         pass
 
+    def on_user_shutdown(self) -> None:
+        """Called on the shutdown transition. Override to clean up."""
+        pass
+
+    # -- generated hooks ------------------------------------------------------
+
+    def _setup_communications(self) -> None:
+        pass
+
+    def _teardown_communications(self) -> None:
+        pass
+
+    # -- transitions ----------------------------------------------------------
+
     def on_configure(self, state: State) -> TransitionCallbackReturn:
-        """Configure the node."""
+        """Configure the node: create its communication entities."""
+        self._setup_communications()
         self._nos_configured = True
         self.log_info("Node configured")
         return TransitionCallbackReturn.SUCCESS
 
     def on_activate(self, state: State) -> TransitionCallbackReturn:
-        """Activate the node."""
+        """Activate the node (activates lifecycle publishers)."""
+        result = super().on_activate(state)
         self.log_info("Node activated")
-        return TransitionCallbackReturn.SUCCESS
+        return result
 
     def on_deactivate(self, state: State) -> TransitionCallbackReturn:
-        """Deactivate the node."""
+        """Deactivate the node (deactivates lifecycle publishers)."""
+        result = super().on_deactivate(state)
         self.log_info("Node deactivated")
-        return TransitionCallbackReturn.SUCCESS
+        return result
 
     def on_cleanup(self, state: State) -> TransitionCallbackReturn:
-        """Cleanup the node."""
-        self.on_shutdown()
+        """Clean up: destroy the entities created in on_configure."""
+        if self._nos_configured:
+            self._teardown_communications()
+            self._nos_configured = False
         self.log_info("Node cleaned up")
         return TransitionCallbackReturn.SUCCESS
 
-    def on_shutdown(self, state: State = None) -> TransitionCallbackReturn:
-        """Shutdown the node."""
+    def on_shutdown(self, state: State) -> TransitionCallbackReturn:
+        """Shut down: run the user hook, then release resources."""
+        self.on_user_shutdown()
+        if self._nos_configured:
+            self._teardown_communications()
+            self._nos_configured = False
         self.log_info("Node shutting down")
         return TransitionCallbackReturn.SUCCESS
 
