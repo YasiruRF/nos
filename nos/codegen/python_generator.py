@@ -1,18 +1,44 @@
 """Python code generator for NOS.
 
-Generates ROS2 Python nodes from NOS AST.
+Generates ROS2 Python nodes from NOS AST. Launch files are produced by
+:class:`~nos.codegen.launch_transpiler.LaunchTranspiler` only.
 """
 
+import keyword
 import logging
-from typing import Dict, Any, List, Optional
+import re
+import textwrap
+from typing import Dict, Any, Optional, Set, Tuple
 
 from .generator import CodeGenerator, GenerationOutput
+from . import naming
 from ..ast import nodes
-from ..semantic import SymbolTable, SymbolType
-from ..security import validate_callback_code, SecurityError
+from ..semantic import SymbolTable
+from ..security import validate_callback_code
 
 # Configure audit logging
 logger = logging.getLogger(__name__)
+
+
+class _ImportSet:
+    """Collects the imports a generated module actually needs."""
+
+    def __init__(self) -> None:
+        self._modules: Set[str] = set()
+        self._names: Dict[str, Set[str]] = {}
+
+    def add_module(self, module: str) -> None:
+        self._modules.add(module)
+
+    def add(self, module: str, name: str, alias: Optional[str] = None) -> None:
+        entry = f"{name} as {alias}" if alias and alias != name else name
+        self._names.setdefault(module, set()).add(entry)
+
+    def render(self) -> str:
+        lines = [f"import {m}" for m in sorted(self._modules)]
+        for module in sorted(self._names):
+            lines.append(f"from {module} import {', '.join(sorted(self._names[module]))}")
+        return "\n".join(lines)
 
 
 class PythonGenerator(CodeGenerator):
@@ -23,65 +49,139 @@ class PythonGenerator(CodeGenerator):
         self.target = 'python'
         self.package_name: Optional[str] = None
         self.symbol_table: Optional[SymbolTable] = None
+        self._imports = _ImportSet()
+        self._type_names: Dict[str, Tuple[str, str]] = {}
 
     def _reserved_keywords(self) -> set:
-        """Python reserved keywords."""
-        return {
-            'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await',
-            'break', 'class', 'continue', 'def', 'del', 'elif', 'else',
-            'except', 'finally', 'for', 'from', 'global', 'if', 'import',
-            'in', 'is', 'lambda', 'nonlocal', 'not', 'or', 'pass', 'raise',
-            'return', 'try', 'while', 'with', 'yield'
-        }
+        """Python reserved keywords (including True/False/None)."""
+        return set(keyword.kwlist)
 
     def generate(self, ast: nodes.ASTNode, symbol_table: SymbolTable) -> GenerationOutput:
         """Generate Python code from AST."""
         self.output = GenerationOutput()
         self.symbol_table = symbol_table
+        self.package_name = naming.ros_package_name(ast)
 
         if isinstance(ast, nodes.File):
-            if ast.package:
-                self.package_name = ast.package.name
-
             for decl in ast.declarations:
                 if isinstance(decl, nodes.NodeDecl):
                     self._generate_node(decl)
-                elif isinstance(decl, nodes.LaunchDecl):
-                    self._generate_launch(decl)
         elif isinstance(ast, nodes.NodeDecl):
             self._generate_node(ast)
-        elif isinstance(ast, nodes.LaunchDecl):
-            self._generate_launch(ast)
 
         return self.output
 
+    # ------------------------------------------------------------------
+    # Imports and type references
+    # ------------------------------------------------------------------
+
+    def _interface_ref(self, qtype: nodes.QualifiedType, kind: str) -> str:
+        """Import a ROS interface type explicitly and return its local name.
+
+        ``kind`` is ``msg``, ``srv`` or ``action``.
+        """
+        if not qtype.package:
+            self.output.errors.append(
+                f"{qtype.location}: type '{qtype.name}' must be qualified with its "
+                f"package (for example 'std_msgs::{qtype.name}')"
+            )
+            return qtype.name
+
+        module = f"{qtype.package}.{kind}"
+        local = qtype.name
+        existing = self._type_names.get(local)
+        if existing is not None and existing != (module, qtype.name):
+            # Same type name from two packages: import the second one under an alias.
+            local = f"{qtype.package}_{qtype.name}"
+        self._type_names[local] = (module, qtype.name)
+        self._imports.add(module, qtype.name, alias=local)
+        return local
+
+    def _get_python_type(self, type_node: Optional[nodes.Type]) -> str:
+        """Convert a NOS type to a Python annotation, recording its imports."""
+        if type_node is None:
+            self._imports.add("typing", "Any")
+            return "Any"
+
+        if isinstance(type_node, nodes.PrimitiveType):
+            kind = type_node.kind.value
+            if kind == "duration":
+                self._imports.add("rclpy.duration", "Duration")
+                return "Duration"
+            if kind == "time":
+                self._imports.add("rclpy.time", "Time")
+                return "Time"
+            type_map = {"bool": "bool", "int": "int", "float": "float",
+                        "double": "float", "string": "str"}
+            if kind in type_map:
+                return type_map[kind]
+            self._imports.add("typing", "Any")
+            return "Any"
+
+        if isinstance(type_node, nodes.QualifiedType):
+            if not type_node.package:
+                # Not importable; keep it as an (unevaluated) forward reference.
+                return repr(type_node.name)
+            # Reuse the import of a service/action type of the same name, if any.
+            for local, (module, name) in self._type_names.items():
+                if name == type_node.name and module.split('.')[0] == type_node.package:
+                    return local
+            return self._interface_ref(type_node, "msg")
+
+        if isinstance(type_node, nodes.ListType):
+            element = self._get_python_type(type_node.element_type)
+            self._imports.add("typing", "List")
+            return f"List[{element}]"
+
+        if isinstance(type_node, nodes.StructType):
+            self._imports.add("typing", "Dict")
+            self._imports.add("typing", "Any")
+            return "Dict[str, Any]"
+
+        self._imports.add("typing", "Any")
+        return "Any"
+
+    # ------------------------------------------------------------------
+    # Node
+    # ------------------------------------------------------------------
+
     def _generate_node(self, node: nodes.NodeDecl) -> None:
         """Generate Python code for a node."""
+        self._imports = _ImportSet()
+        self._type_names = {}
+
         class_name = node.name
-        base_class = "NOSLifecycleNode" if node.lifecycle else "NOSNode"
+        is_lifecycle = self._is_lifecycle(node)
+        base_class = "NOSLifecycleNode" if is_lifecycle else "NOSNode"
 
-        # Generate imports
-        imports = self._generate_node_imports(node)
+        self._imports.add_module("rclpy")
+        self._imports.add("nos.runtime", base_class)
 
-        # Generate class definition
+        # Class body first: it records which names need importing.
         class_def = self._generate_node_class(node, class_name, base_class)
+        main = self._generate_main_function(node, class_name)
+        imports = self._imports.render()
 
-        # Generate main entry point
-        main = self._generate_main_function(class_name)
-
-        # Combine all parts
         content = f'''# AUTO-GENERATED by NOS - Do not edit manually
 # Source: {node.location}
 
 {imports}
 
+
 {class_def}
 
 {main}
 '''
+        self.output.add_file(naming.node_file_name(class_name), content)
 
-        file_name = f"{self._camel_to_snake(class_name)}_node.py"
-        self.output.add_file(file_name, content)
+        for pkg in sorted({module.split('.')[0] for module, _ in self._type_names.values()}):
+            deps = self.output.metadata.setdefault('exec_depends', [])
+            if pkg not in deps:
+                deps.append(pkg)
+
+    @staticmethod
+    def _is_lifecycle(node: nodes.NodeDecl) -> bool:
+        return bool(node.lifecycle) and getattr(node.lifecycle, 'is_managed', True)
 
     def _is_client(self, decl) -> bool:
         return any(c.name == 'client' for c in decl.constraints)
@@ -89,155 +189,109 @@ class PythonGenerator(CodeGenerator):
     def _is_reentrant(self, decl) -> bool:
         return any(c.name == 'reentrant' for c in decl.constraints)
 
-    def _generate_node_imports(self, node: nodes.NodeDecl) -> str:
-        """Generate import statements for a node."""
-        imports = [
-            "import rclpy",
-            "from rclpy.node import Node",
-            "from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy",
-            "from rcl_interfaces.msg import ParameterDescriptor, FloatingPointRange, IntegerRange",
-            "from nos.runtime import NOSNode, NOSLifecycleNode, create_qos_profile",
-        ]
-
-        has_reentrant = (
-            any(self._is_reentrant(sub) for sub in node.subscriptions) or
-            any(self._is_reentrant(pub) for pub in node.publications) or
-            any(self._is_reentrant(svc) for svc in node.services) or
-            any(self._is_reentrant(act) for act in node.actions)
-        )
-        if has_reentrant:
-            imports.append("from rclpy.callback_groups import ReentrantCallbackGroup")
-
-        # Add message type imports
-        message_packages = set()
-        for sub in node.subscriptions:
-            if sub.message_type.package:
-                message_packages.add(sub.message_type.package)
-        for pub in node.publications:
-            if pub.message_type.package:
-                message_packages.add(pub.message_type.package)
-
-        for pkg in sorted(message_packages):
-            imports.append(f"from {pkg}.msg import *")
-
-        # Add service type imports
-        service_packages = set()
-        for svc in node.services:
-            if svc.service_type.package:
-                service_packages.add(svc.service_type.package)
-
-        for pkg in sorted(service_packages):
-            imports.append(f"from {pkg}.srv import *")
-
-        # Add action type imports
-        action_packages = set()
-        for act in node.actions:
-            if act.action_type.package:
-                action_packages.add(act.action_type.package)
-
-        for pkg in sorted(action_packages):
-            imports.append(f"from {pkg}.action import *")
-
-        has_action_client = any(self._is_client(act) for act in node.actions)
-        has_action_server = any(not self._is_client(act) for act in node.actions)
-
-        if has_action_client:
-            imports.append("from rclpy.action import ActionClient")
-        if has_action_server:
-            imports.append("from rclpy.action import ActionServer, GoalResponse, CancelResponse")
-
-        return "\n".join(imports)
+    def _has_reentrant(self, node: nodes.NodeDecl) -> bool:
+        return any(self._is_reentrant(d) for d in
+                   [*node.subscriptions, *node.publications, *node.services, *node.actions])
 
     def _generate_node_class(self, node: nodes.NodeDecl, class_name: str,
                              base_class: str) -> str:
         """Generate node class definition."""
         node_name = self._camel_to_snake(class_name)
+        is_lifecycle = self._is_lifecycle(node)
 
-        # Generate docstring
-        docstring = f'    """Auto-generated base class for {class_name} node."""'
+        sections = [
+            f'    """Auto-generated base class for {class_name} node."""',
+            self._generate_init_method(node, node_name),
+            self._generate_parameter_properties(node),
+            self._generate_declare_parameters_method(node),
+            self._generate_setup_communications_method(node),
+        ]
+        if is_lifecycle:
+            sections.append(self._generate_teardown_communications_method(node))
+        sections.append(self._generate_callbacks(node))
 
-        # Generate __init__ method
-        init_method = self._generate_init_method(node, node_name)
+        body = "\n\n".join(s.rstrip("\n") for s in sections if s.strip())
+        return f"class {class_name}Base({base_class}):\n{body}\n"
 
-        # Generate parameter properties
-        param_properties = self._generate_parameter_properties(node)
-
-        # Generate parameter declaration method
-        param_method = self._generate_declare_parameters_method(node)
-
-        # Generate communication setup method
-        comm_method = self._generate_setup_communications_method(node)
-
-        # Generate callback wrappers
-        callbacks = self._generate_callbacks(node)
-
-        # Generate lifecycle methods if managed
-        lifecycle_methods = self._generate_lifecycle_methods(node) if node.lifecycle else ""
-
-        return f'''class {class_name}Base({base_class}):
-{docstring}
-
-{init_method}
-
-{param_properties}
-
-{param_method}
-
-{comm_method}
-
-{callbacks}
-
-{lifecycle_methods}
-'''
+    def _parameter_property_name(self, *parts: str) -> str:
+        return naming.py_identifier("_".join(parts))
 
     def _generate_parameter_properties(self, node: nodes.NodeDecl) -> str:
         """Generate property accessors for parameters."""
         lines = []
+
+        def prop(py_name: str, ros_name: str) -> None:
+            lines.extend([
+                "    @property",
+                f"    def {py_name}(self):",
+                f"        return self.get_parameter({self._str(ros_name)}).value",
+                "",
+            ])
+
         for param in node.parameters:
             if isinstance(param.type, nodes.StructType):
-                # Generate flattened properties for struct fields
-                for field in param.type.fields:
-                    full_name = f"{param.name}.{field.name}"
-                    prop_name = f"{param.name}_{field.name}"
-                    lines.append(f"    @property")
-                    lines.append(f"    def {prop_name}(self):")
-                    lines.append(f"        return self.get_parameter('{full_name}').value")
-                    lines.append("")
-                
-                # Also a top-level property for the whole struct
-                lines.append(f"    @property")
-                lines.append(f"    def {param.name}(self):")
-                lines.append(f"        return self.get_parameter('{param.name}').value")
-                lines.append("")
+                # Struct parameters are flattened into 'param.field' ROS parameters.
+                for fld in param.type.fields:
+                    prop(self._parameter_property_name(param.name, fld.name), f"{param.name}.{fld.name}")
             else:
-                lines.append(f"    @property")
-                lines.append(f"    def {param.name}(self):")
-                lines.append(f"        return self.get_parameter('{param.name}').value")
-                lines.append("")
-        
+                prop(self._parameter_property_name(param.name), param.name)
+
         return "\n".join(lines)
 
     def _generate_init_method(self, node: nodes.NodeDecl, node_name: str) -> str:
         """Generate __init__ method."""
         lines = [
-            f"    def __init__(self, node_name: str = '{node_name}'):",
-            f"        super().__init__(node_name)",
+            f"    def __init__(self, node_name: str = {self._str(node_name)}, **kwargs):",
+            "        super().__init__(node_name, **kwargs)",
             "",
             "        # Parameter declarations",
             "        self._declare_nos_parameters()",
             "",
-            "        # Setup communications",
-            "        self._setup_communications()",
-            "",
+        ]
+        if self._is_lifecycle(node):
+            lines.extend([
+                "        # Publishers, subscriptions, services and actions are created",
+                "        # in on_configure() and destroyed in on_cleanup()/on_shutdown().",
+                "",
+            ])
+        else:
+            lines.extend([
+                "        # Setup communications",
+                "        self._setup_communications()",
+                "",
+            ])
+        lines.extend([
             "        # Call user initialization",
             "        self.on_init()",
-        ]
-
+        ])
         return "\n".join(lines)
+
+    _SCALAR_PARAM_KINDS = ("bool", "int", "float", "double", "string", "duration")
+
+    def _check_parameter_type(self, name: str, type_node: Optional[nodes.Type],
+                              location: nodes.SourceLocation, allow_struct: bool = True) -> None:
+        """Report parameter types that ROS 2 parameters cannot hold."""
+        def scalar(t) -> bool:
+            return isinstance(t, nodes.PrimitiveType) and t.kind.value in self._SCALAR_PARAM_KINDS
+
+        if type_node is None or scalar(type_node):
+            return
+        if isinstance(type_node, nodes.ListType) and scalar(type_node.element_type):
+            return
+        if allow_struct and isinstance(type_node, nodes.StructType):
+            for fld in type_node.fields:
+                self._check_parameter_type(f"{name}.{fld.name}", fld.type, fld.location, allow_struct=False)
+            return
+        self.output.errors.append(
+            f"{location}: parameter '{name}' has a type ROS 2 parameters cannot hold; use bool, int, "
+            f"float, string, duration, a list<> of one of those, or a struct of those"
+        )
 
     def _generate_declare_parameters_method(self, node: nodes.NodeDecl) -> str:
         """Generate parameter declaration method."""
         lines = ["    def _declare_nos_parameters(self):"]
+        for param in node.parameters:
+            self._check_parameter_type(param.name, param.type, param.location)
 
         if not node.parameters:
             lines.append("        pass")
@@ -246,18 +300,20 @@ class PythonGenerator(CodeGenerator):
         for param in node.parameters:
             if isinstance(param.type, nodes.StructType):
                 # Flatten struct parameters for ROS2
-                for field in param.type.fields:
-                    param_name = f"{param.name}.{field.name}"
-                    default_value = "None"
-                    
-                    if param.default_value and isinstance(param.default_value, nodes.StructInitializerExpression):
-                        if field.name in param.default_value.fields:
-                            default_value = self._expression_to_python(param.default_value.fields[field.name])
-                    
-                    lines.append(f"        self.declare_parameter('{param_name}', {default_value})")
+                initializer = param.default_value \
+                    if isinstance(param.default_value, nodes.StructInitializerExpression) else None
+                for fld in param.type.fields:
+                    value_expr = None
+                    if initializer is not None and fld.name in initializer.fields:
+                        value_expr = initializer.fields[fld.name]
+                    elif fld.default_value is not None:
+                        value_expr = fld.default_value
+                    default_value = self._expression_to_python(value_expr)
+                    lines.append(
+                        f"        self.declare_parameter({self._str(param.name + '.' + fld.name)}, {default_value})"
+                    )
             else:
-                param_name = param.name
-                default_value = self._expression_to_python(param.default_value) if param.default_value else "None"
+                default_value = self._expression_to_python(param.default_value)
 
                 descriptor = ""
                 if param.constraints:
@@ -265,7 +321,7 @@ class PythonGenerator(CodeGenerator):
                     if constraint_code:
                         descriptor = f", descriptor={constraint_code}"
 
-                lines.append(f"        self.declare_parameter('{param_name}', {default_value}{descriptor})")
+                lines.append(f"        self.declare_parameter({self._str(param.name)}, {default_value}{descriptor})")
 
         return "\n".join(lines)
 
@@ -274,23 +330,35 @@ class PythonGenerator(CodeGenerator):
         descriptor_parts = []
 
         for constraint in param.constraints:
-            if constraint.name == "range":
-                if len(constraint.arguments) >= 2:
-                    min_val = self._expression_to_python(constraint.arguments[0])
-                    max_val = self._expression_to_python(constraint.arguments[1])
-                    param_type = self._get_python_type(param.type)
-                    if "float" in param_type:
-                        descriptor_parts.append(
-                            f"floating_point_range=[FloatingPointRange(from_value={min_val}, to_value={max_val})]"
-                        )
-                    else:
-                        descriptor_parts.append(
-                            f"integer_range=[IntegerRange(from_value={int(min_val)}, to_value={int(max_val)})]"
-                        )
+            if constraint.name == "range" and len(constraint.arguments) >= 2:
+                min_val = self._expression_to_python(constraint.arguments[0])
+                max_val = self._expression_to_python(constraint.arguments[1])
+                is_float = isinstance(param.type, nodes.PrimitiveType) and \
+                    param.type.kind.value in ("float", "double", "duration")
+                if is_float:
+                    self._imports.add("rcl_interfaces.msg", "FloatingPointRange")
+                    descriptor_parts.append(
+                        f"floating_point_range=[FloatingPointRange("
+                        f"from_value=float({min_val}), to_value=float({max_val}))]"
+                    )
+                else:
+                    self._imports.add("rcl_interfaces.msg", "IntegerRange")
+                    # The bounds are Python expressions; convert at runtime.
+                    descriptor_parts.append(
+                        f"integer_range=[IntegerRange(from_value=int({min_val}), to_value=int({max_val}))]"
+                    )
 
         if descriptor_parts:
+            self._imports.add("rcl_interfaces.msg", "ParameterDescriptor")
             return f"ParameterDescriptor({', '.join(descriptor_parts)})"
         return ""
+
+    # ------------------------------------------------------------------
+    # Communications
+    # ------------------------------------------------------------------
+
+    def _cb_group(self, decl) -> str:
+        return ", callback_group=self._reentrant_group" if self._is_reentrant(decl) else ""
 
     def _generate_setup_communications_method(self, node: nodes.NodeDecl) -> str:
         """Generate communication setup method."""
@@ -300,113 +368,97 @@ class PythonGenerator(CodeGenerator):
             lines.append("        pass")
             return "\n".join(lines)
 
-        has_reentrant = (
-            any(self._is_reentrant(sub) for sub in node.subscriptions) or
-            any(self._is_reentrant(pub) for pub in node.publications) or
-            any(self._is_reentrant(svc) for svc in node.services) or
-            any(self._is_reentrant(act) for act in node.actions)
-        )
-        if has_reentrant:
+        is_lifecycle = self._is_lifecycle(node)
+
+        if self._has_reentrant(node):
+            self._imports.add("rclpy.callback_groups", "ReentrantCallbackGroup")
             lines.append("        self._reentrant_group = ReentrantCallbackGroup()")
 
-        # Generate subscriptions
         for sub in node.subscriptions:
-            msg_type = sub.message_type.name
+            msg_type = self._interface_ref(sub.message_type, "msg")
             topic_expr = self._expression_to_python(sub.topic)
-            callback_name = f"_on_{sub.name}_received"
             qos = self._generate_qos_config(sub.qos)
-            
-            cb_group = ""
-            if self._is_reentrant(sub):
-                cb_group = ", callback_group=self._reentrant_group"
-
             lines.extend([
                 f"        self._{sub.name}_sub = self.create_subscription(",
-                f"            {msg_type}, {topic_expr}, self.{callback_name}, {qos}{cb_group}",
-                f"        )"
+                f"            {msg_type}, {topic_expr}, self._on_{sub.name}_received, {qos}{self._cb_group(sub)}",
+                "        )",
             ])
 
-        lines.append("")
-
-        # Generate publishers
+        create_pub = "create_lifecycle_publisher" if is_lifecycle else "create_publisher"
         for pub in node.publications:
-            msg_type = pub.message_type.name
+            msg_type = self._interface_ref(pub.message_type, "msg")
             topic_expr = self._expression_to_python(pub.topic)
             qos = self._generate_qos_config(pub.qos)
-            
-            cb_group = ""
-            if self._is_reentrant(pub):
-                cb_group = ", callback_group=self._reentrant_group"
-
             lines.extend([
-                f"        self.{pub.name} = self.create_publisher(",
-                f"            {msg_type}, {topic_expr}, {qos}{cb_group}",
-                f"        )"
+                f"        self.{naming.py_identifier(pub.name)} = self.{create_pub}(",
+                f"            {msg_type}, {topic_expr}, {qos}{self._cb_group(pub)}",
+                "        )",
             ])
 
-        lines.append("")
-
-        # Generate services (servers & clients)
         for svc in node.services:
-            svc_type = svc.service_type.name
+            svc_type = self._interface_ref(svc.service_type, "srv")
             svc_name = self._expression_to_python(svc.service_name)
-            
-            cb_group = ""
-            if self._is_reentrant(svc):
-                cb_group = ", callback_group=self._reentrant_group"
-
             if self._is_client(svc):
                 lines.extend([
-                    f"        self.{svc.name} = self.create_client(",
-                    f"            {svc_type}, {svc_name}{cb_group}",
-                    f"        )"
+                    f"        self.{naming.py_identifier(svc.name)} = self.create_client(",
+                    f"            {svc_type}, {svc_name}{self._cb_group(svc)}",
+                    "        )",
                 ])
             else:
-                callback_name = f"_{svc.name}_callback"
                 lines.extend([
                     f"        self._{svc.name}_srv = self.create_service(",
-                    f"            {svc_type}, {svc_name}, self.{callback_name}{cb_group}",
-                    f"        )"
+                    f"            {svc_type}, {svc_name}, self._{svc.name}_callback{self._cb_group(svc)}",
+                    "        )",
                 ])
 
-        lines.append("")
-
-        # Generate actions (servers & clients)
+        user_events = {cb.event for cb in node.callbacks}
         for act in node.actions:
-            action_type = act.action_type.name
-            action_name = f"'{act.name}'"
-            
-            cb_group = ""
-            if self._is_reentrant(act):
-                cb_group = ", callback_group=self._reentrant_group"
-
+            action_type = self._interface_ref(act.action_type, "action")
+            action_name = self._str(act.name)
             if self._is_client(act):
+                self._imports.add("rclpy.action", "ActionClient")
                 lines.extend([
-                    f"        self.{act.name} = ActionClient(",
-                    f"            self, {action_type}, {action_name}{cb_group}",
-                    f"        )"
+                    f"        self.{naming.py_identifier(act.name)} = ActionClient(",
+                    f"            self, {action_type}, {action_name}{self._cb_group(act)}",
+                    "        )",
                 ])
             else:
-                user_implemented_events = {cb.event for cb in node.callbacks}
-                
-                goal_cb = ""
-                if f"on_{act.name}_goal" in user_implemented_events or f"{act.name}_goal" in user_implemented_events:
-                    goal_name = f"on_{act.name}_goal" if f"on_{act.name}_goal" in user_implemented_events else f"{act.name}_goal"
-                    goal_cb = f", goal_callback=self.{goal_name}"
-
-                cancel_cb = ""
-                if f"on_{act.name}_cancel" in user_implemented_events or f"{act.name}_cancel" in user_implemented_events:
-                    cancel_name = f"on_{act.name}_cancel" if f"on_{act.name}_cancel" in user_implemented_events else f"{act.name}_cancel"
-                    cancel_cb = f", cancel_callback=self.{cancel_name}"
-
-                callback_name = f"_on_{act.name}_execute"
+                self._imports.add("rclpy.action", "ActionServer")
+                extra = ""
+                for suffix, kwarg, response in (("goal", "goal_callback", "GoalResponse"),
+                                                ("cancel", "cancel_callback", "CancelResponse")):
+                    for candidate in (f"on_{act.name}_{suffix}", f"{act.name}_{suffix}"):
+                        if candidate in user_events:
+                            extra += f", {kwarg}=self.{naming.py_identifier(candidate)}"
+                            # the user callback returns GoalResponse/CancelResponse
+                            self._imports.add("rclpy.action", response)
+                            break
                 lines.extend([
                     f"        self._{act.name}_action_server = ActionServer(",
                     f"            self, {action_type}, {action_name},",
-                    f"            execute_callback=self.{callback_name}{goal_cb}{cancel_cb}{cb_group}",
-                    f"        )"
+                    f"            execute_callback=self._on_{act.name}_execute{extra}{self._cb_group(act)}",
+                    "        )",
                 ])
 
+        return "\n".join(lines)
+
+    def _generate_teardown_communications_method(self, node: nodes.NodeDecl) -> str:
+        """Destroy what _setup_communications created (lifecycle nodes only)."""
+        lines = ["    def _teardown_communications(self):"]
+        body = []
+        for sub in node.subscriptions:
+            body.append(f"        self.destroy_subscription(self._{sub.name}_sub)")
+        for pub in node.publications:
+            body.append(f"        self.destroy_lifecycle_publisher(self.{naming.py_identifier(pub.name)})")
+        for svc in node.services:
+            if self._is_client(svc):
+                body.append(f"        self.destroy_client(self.{naming.py_identifier(svc.name)})")
+            else:
+                body.append(f"        self.destroy_service(self._{svc.name}_srv)")
+        for act in node.actions:
+            attr = naming.py_identifier(act.name) if self._is_client(act) else f"_{act.name}_action_server"
+            body.append(f"        self.{attr}.destroy()")
+        lines.extend(body or ["        pass"])
         return "\n".join(lines)
 
     def _generate_qos_config(self, qos: Optional[nodes.QoSConfig]) -> str:
@@ -416,210 +468,180 @@ class PythonGenerator(CodeGenerator):
 
         args = []
         if qos.reliability:
-            args.append(f"reliability='{qos.reliability}'")
+            args.append(f"reliability={self._str(qos.reliability)}")
         if qos.durability:
-            args.append(f"durability='{qos.durability}'")
+            args.append(f"durability={self._str(qos.durability)}")
         if qos.history:
-            args.append(f"history='{qos.history}'")
+            args.append(f"history={self._str(qos.history)}")
         if qos.depth is not None:
-            args.append(f"depth={qos.depth}")
+            args.append(f"depth={int(qos.depth)}")
 
+        self._imports.add("nos.runtime", "create_qos_profile")
         return f"create_qos_profile({', '.join(args)})"
+
+    # ------------------------------------------------------------------
+    # Callbacks
+    # ------------------------------------------------------------------
 
     def _generate_callbacks(self, node: nodes.NodeDecl) -> str:
         """Generate callback method wrappers with security validation."""
         callbacks = []
-        security_errors = []
+        is_lifecycle = self._is_lifecycle(node)
 
         # Get list of events that have user implementations
         user_implemented_events = {cb.event for cb in node.callbacks}
 
-        # Generate subscription callbacks
         for sub in node.subscriptions:
-            msg_type = sub.message_type.name
+            msg_type = self._interface_ref(sub.message_type, "msg")
             callback_name = f"{sub.name}_received"
             user_callback = callback_name
             if f"on_{callback_name}" in user_implemented_events:
                 user_callback = f"on_{callback_name}"
-            
-            # Wrapper
-            wrapper = f'''    def _on_{sub.name}_received(self, msg: {msg_type}):
+
+            callbacks.append(f'''    def _on_{sub.name}_received(self, msg: {msg_type}):
         """Wrapper for {sub.name} subscription callback."""
         try:
-            self.{user_callback}(msg)
+            self.{naming.py_identifier(user_callback)}(msg)
         except Exception as e:
             self.get_logger().error(f"Error in {sub.name} callback: {{e}}")
-'''
-            callbacks.append(wrapper)
-            
-            # Default implementation if not provided by user
+''')
             if callback_name not in user_implemented_events and f"on_{callback_name}" not in user_implemented_events:
-                default_impl = f'''
-    def {callback_name}(self, msg: {msg_type}):
+                callbacks.append(f'''    def {naming.py_identifier(callback_name)}(self, msg: {msg_type}):
         """Default implementation for {sub.name} messages."""
         pass
-'''
-                callbacks.append(default_impl)
+''')
 
-        # Generate service callbacks
         for svc in node.services:
             if self._is_client(svc):
                 continue
-            svc_type = svc.service_type.name
             callback_name = f"{svc.name}_callback"
             user_callback_name = f"{svc.name}_request"
             user_callback = user_callback_name
             if f"on_{user_callback_name}" in user_implemented_events:
                 user_callback = f"on_{user_callback_name}"
-            
-            # Wrapper
-            wrapper = f'''    def _{callback_name}(self, request, response):
+
+            callbacks.append(f'''    def _{callback_name}(self, request, response):
         """Wrapper for {svc.name} service callback."""
         try:
-            return self.{user_callback}(request, response)
+            return self.{naming.py_identifier(user_callback)}(request, response)
         except Exception as e:
             self.get_logger().error(f"Error in {svc.name} service: {{e}}")
-            response.success = False
+            if hasattr(response, "success"):
+                response.success = False
             return response
-'''
-            callbacks.append(wrapper)
-            
-            # Default implementation if not provided by user
+''')
             if user_callback_name not in user_implemented_events and f"on_{user_callback_name}" not in user_implemented_events:
-                default_impl = f'''
-    def {user_callback_name}(self, request, response):
+                callbacks.append(f'''    def {naming.py_identifier(user_callback_name)}(self, request, response):
         """Default implementation for {svc.name} requests."""
-        response.success = True
+        if hasattr(response, "success"):
+            response.success = True
         return response
-'''
-                callbacks.append(default_impl)
+''')
 
-        # Generate action callbacks
         for act in node.actions:
             if self._is_client(act):
                 continue
-            action_type = act.action_type.name
+            action_type = self._interface_ref(act.action_type, "action")
             callback_name = f"{act.name}_execute"
             user_callback = callback_name
             if f"on_{callback_name}" in user_implemented_events:
                 user_callback = f"on_{callback_name}"
-            
-            # Wrapper
-            wrapper = f'''    def _on_{act.name}_execute(self, goal_handle):
+
+            callbacks.append(f'''    def _on_{act.name}_execute(self, goal_handle):
         """Wrapper for {act.name} action execute callback."""
         try:
-            return self.{user_callback}(goal_handle)
+            return self.{naming.py_identifier(user_callback)}(goal_handle)
         except Exception as e:
             self.get_logger().error(f"Error in {act.name} action execute callback: {{e}}")
             goal_handle.abort()
             return {action_type}.Result()
-'''
-            callbacks.append(wrapper)
-            
-            # Default implementation if not provided by user
+''')
             if callback_name not in user_implemented_events and f"on_{callback_name}" not in user_implemented_events:
-                default_impl = f'''
-    def {callback_name}(self, goal_handle):
+                callbacks.append(f'''    def {naming.py_identifier(callback_name)}(self, goal_handle):
         """Default implementation for {act.name} action execution."""
         goal_handle.succeed()
         return {action_type}.Result()
-'''
-                callbacks.append(default_impl)
+''')
 
-        # Generate lifecycle callbacks with security validation
-        import textwrap
+        # User callbacks, validated by the security sanitizer
         for cb in node.callbacks:
-            # Validate embedded Python code for security
-            body = cb.body
-            wrapped_body = None
-            if body:
-                # Clean up body for validation and generation
-                # We strip leading/trailing newlines but KEEP leading spaces on the first line
-                # so that textwrap.dedent can work correctly.
-                cleaned_body = body.strip('\r\n')
-                cleaned_body = textwrap.dedent(cleaned_body)
-                
-                # Interpolate NOS parameters BEFORE validation
-                # so that the code is valid Python syntax.
-                cleaned_body = self._interpolate_nos_parameters(cleaned_body)
-                
-                validation_result = validate_callback_code(cleaned_body, strict=True)
-                if not validation_result.is_safe:
-                    security_errors.extend(validation_result.errors)
-                    logger.warning(
-                        f"Security validation failed for callback '{cb.event}': "
-                        f"{validation_result.errors}"
-                    )
-                    # Replace dangerous code with a safe error message
-                    body = f"        # SECURITY ERROR: Callback code blocked due to security violations:\n"
-                    body += "        # " + "\n        # ".join(validation_result.errors)
-                    body += "\n        self.get_logger().error('Security validation failed for callback')"
-                    body += "\n        pass"
-                else:
-                    # Use cleaned and interpolated body
-                    body = cleaned_body
-                    
-                    if validation_result.warnings:
-                        # Prepend warnings as comments
-                        body = f"# SECURITY WARNINGS:\n"
-                        body += "# " + "\n# ".join(validation_result.warnings) + "\n" + body
-                        # Log audit event
-                        logger.info(
-                            f"Callback '{cb.event}' passed security validation with warnings: "
-                            f"{validation_result.warnings}"
-                        )
-                    else:
-                        # Log successful validation
-                        logger.info(f"Callback '{cb.event}' passed security validation")
-
-                # Wrap validated code in try/except for runtime safety
-                # Note: body already has interpolation applied here
-                wrapped_body = self._wrap_code_in_try_except(body, cb.event)
+            wrapped_body = self._validated_callback_body(node, cb)
+            callback_body = wrapped_body or "        pass"
 
             if cb.event == "on_init":
-                if wrapped_body:
-                    callback_body = wrapped_body
-                else:
-                    callback_body = "        pass"
-                callback = f'''    def on_init(self):
+                callbacks.append(f'''    def on_init(self):
         """User initialization callback."""
 {callback_body}
-'''
+''')
             elif cb.event == "on_shutdown":
-                if wrapped_body:
-                    callback_body = wrapped_body
-                else:
-                    callback_body = "        pass"
-                callback = f'''    def on_shutdown(self):
+                # LifecycleNode.on_shutdown(state) is a transition callback, so the
+                # user hook of a lifecycle node has its own name (called by the runtime).
+                method = "on_user_shutdown" if is_lifecycle else "on_shutdown"
+                callbacks.append(f'''    def {method}(self):
         """User shutdown callback."""
 {callback_body}
-'''
+''')
             else:
                 method_params = ["self"]
                 for p in cb.parameters:
-                    method_params.append(f"{p.name}: {self._get_python_type(p.type)}")
-                
-                params_str = ", ".join(method_params)
-                
-                if wrapped_body:
-                    callback_body = wrapped_body
-                else:
-                    callback_body = "        pass"
-                callback = f'''    def {cb.event}({params_str}):
+                    method_params.append(f"{naming.py_identifier(p.name)}: {self._get_python_type(p.type)}")
+                callbacks.append(f'''    def {naming.py_identifier(cb.event)}({", ".join(method_params)}):
         """User callback: {cb.event}."""
 {callback_body}
-'''
-            callbacks.append(callback)
+''')
 
-        # Store security errors for later reporting
-        if security_errors:
-            self.output.security_errors = security_errors
-            logger.error(f"Security errors found in callbacks: {security_errors}")
-
-        # Log audit event for generated code
-        logger.info(f"Generated {len(callbacks)} callbacks for node")
-
+        logger.info(f"Generated {len(callbacks)} callbacks for node {node.name}")
         return "\n".join(callbacks)
+
+    def _validated_callback_body(self, node: nodes.NodeDecl, cb: nodes.CallbackDecl) -> Optional[str]:
+        """Security-check a callback body and return it wrapped in try/except.
+
+        Violations are appended to ``self.output.security_errors`` (never
+        overwritten), each with the file/line of the offending statement.
+        """
+        body = cb.body
+        if not body:
+            return None
+
+        # Strip leading/trailing newlines but keep the first line's indentation
+        # so that textwrap.dedent works; remember how many lines were dropped
+        # so violations can be mapped back to source lines.
+        leading_newlines = len(body) - len(body.lstrip('\r\n'))
+        leading_newlines = body[:leading_newlines].count('\n')
+        cleaned_body = textwrap.dedent(body.strip('\r\n'))
+
+        # Interpolate NOS parameters BEFORE validation so the code is valid Python.
+        cleaned_body = self._interpolate_nos_parameters(cleaned_body)
+
+        validation_result = validate_callback_code(cleaned_body, strict=True)
+        if not validation_result.is_safe:
+            lines_by_message = {v.message: v.line for v in validation_result.violations}
+            for error in validation_result.errors:
+                rel_line = lines_by_message.get(error)
+                line = cb.location.line + leading_newlines + (rel_line - 1) if rel_line else cb.location.line
+                self.output.security_errors.append(
+                    f"{cb.location.file}:{line}: in callback '{cb.event}' of node "
+                    f"'{node.name}': {error}"
+                )
+            logger.warning(
+                f"Security validation failed for callback '{cb.event}' of node '{node.name}': "
+                f"{validation_result.errors}"
+            )
+            body = "self.get_logger().error('Security validation failed for callback')"
+            return "        # SECURITY ERROR: callback code blocked due to security violations\n" + \
+                self._wrap_code_in_try_except(body, cb.event)
+
+        body = cleaned_body
+        if validation_result.warnings:
+            body = "# SECURITY WARNINGS:\n# " + "\n# ".join(validation_result.warnings) + "\n" + body
+            logger.info(
+                f"Callback '{cb.event}' passed security validation with warnings: "
+                f"{validation_result.warnings}"
+            )
+        else:
+            logger.info(f"Callback '{cb.event}' passed security validation")
+
+        return self._wrap_code_in_try_except(body, cb.event)
 
     def _wrap_code_in_try_except(self, body: str, callback_name: str) -> str:
         """Wrap callback body in try/except for runtime safety.
@@ -634,262 +656,61 @@ class PythonGenerator(CodeGenerator):
         if not body or not body.strip():
             return "        pass"
 
-        # Indent the body content
         # Level 3 (12 spaces) to be nested inside 'try:' which is at level 2 (8 spaces)
         indented_body = self._indent(body.strip(), 3)
 
-        # Generate the wrapped code
-        wrapped = f'''        try:
+        return f'''        try:
 {indented_body}
         except Exception as e:
             self.get_logger().error(f"Error in {callback_name} callback: {{e}}")
             raise  # Re-raise to allow upstream handling'''
 
-        return wrapped
-
     def _interpolate_nos_parameters(self, body: str) -> str:
         """Replace NOS parameter interpolation ${...} with self.property_name."""
-        import re
-        # Match ${param.field} or ${param}
         pattern = r'\$\{([a-zA-Z0-9_\.]+)\}'
-        
+
         def replace_param(match):
-            param_path = match.group(1)
-            # Convert param.field to param_field for property access
-            return f"self.{param_path.replace('.', '_')}"
-            
+            parts = match.group(1).split('.')
+            return f"self.{self._parameter_property_name(*parts)}"
+
         return re.sub(pattern, replace_param, body)
 
-    def _generate_lifecycle_methods(self, node: nodes.NodeDecl) -> str:
-        """Generate lifecycle management methods."""
-        return '''    def on_configure(self, state):
-        """Configure the node."""
-        self._setup_communications()
-        return TransitionCallbackReturn.SUCCESS
+    # ------------------------------------------------------------------
+    # Entry point
+    # ------------------------------------------------------------------
 
-    def on_activate(self, state):
-        """Activate the node."""
-        return TransitionCallbackReturn.SUCCESS
-
-    def on_deactivate(self, state):
-        """Deactivate the node."""
-        return TransitionCallbackReturn.SUCCESS
-
-    def on_cleanup(self, state):
-        """Cleanup the node."""
-        self.on_shutdown()
-        return TransitionCallbackReturn.SUCCESS
-
-    def on_shutdown(self, state):
-        """Shutdown the node."""
-        self.on_shutdown()
-        return TransitionCallbackReturn.SUCCESS
-'''
-
-    def _generate_main_function(self, class_name: str) -> str:
+    def _generate_main_function(self, node: nodes.NodeDecl, class_name: str) -> str:
         """Generate main entry point."""
+        executor = "MultiThreadedExecutor" if self._has_reentrant(node) else "SingleThreadedExecutor"
+        self._imports.add("rclpy.executors", executor)
+        self._imports.add("rclpy.executors", "ExternalShutdownException")
+
+        user_shutdown = "" if self._is_lifecycle(node) else "        node.on_shutdown()\n"
         return f'''def main(args=None):
     rclpy.init(args=args)
     node = {class_name}Base()
-    executor = rclpy.executors.SingleThreadedExecutor()
+    executor = {executor}()
     executor.add_node(node)
     try:
         executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
-        executor.shutdown()
+{user_shutdown}        executor.shutdown()
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
     main()
 '''
 
-    def _generate_launch(self, launch: nodes.LaunchDecl) -> None:
-        """Generate Python launch file."""
-        content = self._generate_launch_content(launch)
-        file_name = f"{self._camel_to_snake(launch.name)}_launch.py"
-        self.output.add_file(file_name, content)
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
 
-    def _generate_launch_content(self, launch: nodes.LaunchDecl) -> str:
-        """Generate launch file content."""
-        lines = [
-            "# AUTO-GENERATED by NOS - Do not edit manually",
-            f"# Source: {launch.location}",
-            "",
-            "from launch import LaunchDescription",
-            "from launch.actions import DeclareLaunchArgument, GroupAction",
-            "from launch.substitutions import LaunchConfiguration",
-            "from launch_ros.actions import Node, ComposableNodeContainer",
-            "from launch_ros.descriptions import ComposableNode",
-            "",
-            "",
-            "def generate_launch_description():",
-        ]
-
-        # Generate argument declarations
-        if launch.arguments:
-            for arg in launch.arguments:
-                arg_name = arg.name
-                default = self._expression_to_python(arg.default_value) if arg.default_value else "None"
-                lines.append(f"    {arg_name} = LaunchConfiguration('{arg_name}')")
-            lines.append("")
-
-            for arg in launch.arguments:
-                arg_name = arg.name
-                default = self._expression_to_python(arg.default_value) if arg.default_value else "None"
-                lines.append(f"    declare_{arg_name} = DeclareLaunchArgument(")
-                lines.append(f"        '{arg_name}', default_value={default}")
-                lines.append(f"    )")
-            lines.append("")
-
-        # Generate launch actions
-        actions = []
-
-        for group in launch.groups:
-            group_code = self._generate_group(group)
-            actions.append(group_code)
-
-        for container in launch.containers:
-            container_code = self._generate_container(container)
-            actions.append(container_code)
-
-        # Build launch description
-        lines.append("    return LaunchDescription([")
-
-        # Add argument declarations first
-        if launch.arguments:
-            for arg in launch.arguments:
-                lines.append(f"        declare_{arg.name},")
-
-        # Add other actions
-        for action in actions:
-            lines.append(f"        {action},")
-
-        lines.append("    ])")
-
-        return "\n".join(lines)
-
-    def _generate_group(self, group: nodes.GroupDecl) -> str:
-        """Generate group action."""
-        namespace = self._expression_to_python(group.namespace)
-
-        nodes_code = []
-        for node in group.nodes:
-            node_code = self._generate_node_instance(node)
-            nodes_code.append(node_code)
-
-        nodes_str = "\n        ".join(nodes_code)
-
-        return f'''GroupAction([
-        {nodes_str}
-    ], namespace={namespace})'''
-
-    def _generate_node_instance(self, node: nodes.NodeInstance) -> str:
-        """Generate node instance code."""
-        params = []
-        if node.parameters:
-            param_dict = "{"
-            for key, value in node.parameters.items():
-                val_str = self._expression_to_python(value)
-                param_dict += f"'{key}': {val_str}, "
-            param_dict += "}"
-            params.append(f"parameters=[{param_dict}]")
-
-        param_str = ", ".join(params)
-
-        return f'''Node(
-            package='{self._camel_to_snake(node.node_type)}',
-            executable='{self._camel_to_snake(node.node_type)}_node',
-            name='{node.name}',
-            {param_str}
-        )'''
-
-    def _generate_container(self, container: nodes.ContainerDecl) -> str:
-        """Generate composable node container."""
-        components = []
-        for comp in container.components:
-            comp_code = f'''ComposableNode(
-                package='{self._camel_to_snake(comp.component_type)}',
-                plugin='{comp.component_type}',
-                name='{comp.name}'
-            )'''
-            components.append(comp_code)
-
-        components_str = ",\n            ".join(components)
-
-        return f'''ComposableNodeContainer(
-            name='{container.name}',
-            namespace='',
-            package='rclcpp_components',
-            executable='component_container',
-            composable_node_descriptions=[
-                {components_str}
-            ]
-        )'''
-
-    def _expression_to_python(self, expr: Optional[nodes.Expression]) -> str:
-        """Convert expression to Python code."""
-        if expr is None:
-            return "None"
-
-        if isinstance(expr, nodes.LiteralExpression):
-            if expr.literal_type == "string":
-                return f'"{expr.value}"'
-            elif expr.literal_type == "bool":
-                return str(expr.value)
-            else:
-                return str(expr.value)
-
-        elif isinstance(expr, nodes.IdentifierExpression):
-            return expr.name
-
-        elif isinstance(expr, nodes.QualifiedIdentifierExpression):
-            return "::".join(expr.parts)
-
-        elif isinstance(expr, nodes.BinaryExpression):
-            left = self._expression_to_python(expr.left)
-            right = self._expression_to_python(expr.right)
-            op_map = {"&&": "and", "||": "or", "==": "==", "!=": "!=",
-                     "<": "<", ">": ">", "<=": "<=", ">=": ">=",
-                     "+": "+", "-": "-", "*": "*", "/": "/", "%": "%"}
-            op = op_map.get(expr.operator, expr.operator)
-            return f"({left} {op} {right})"
-
-        elif isinstance(expr, nodes.UnaryExpression):
-            operand = self._expression_to_python(expr.operand)
-            if expr.operator == "!":
-                return f"(not {operand})"
-            return f"({expr.operator}{operand})"
-
-        elif isinstance(expr, nodes.MemberAccessExpression):
-            obj = self._expression_to_python(expr.object)
-            return f"{obj}.{expr.member}"
-
-        return str(expr)
-
-    def _get_python_type(self, type_node: Optional[nodes.Type]) -> str:
-        """Convert NOS type to Python type annotation."""
-        if type_node is None:
-            return "Any"
-
-        if isinstance(type_node, nodes.PrimitiveType):
-            type_map = {
-                "bool": "bool",
-                "int": "int",
-                "float": "float",
-                "double": "float",
-                "string": "str",
-                "duration": "Duration",
-                "time": "Time"
-            }
-            return type_map.get(type_node.kind.value, "Any")
-
-        elif isinstance(type_node, nodes.QualifiedType):
-            return type_node.name
-
-        elif isinstance(type_node, nodes.ListType):
-            element = self._get_python_type(type_node.element_type)
-            return f"List[{element}]"
-
-        return "Any"
+    @staticmethod
+    def _str(value: str) -> str:
+        from .generator import python_string_literal
+        return python_string_literal(value)

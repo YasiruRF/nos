@@ -14,7 +14,7 @@ class ASTBuilder:
     Usage:
         parser = NOSParser(CommonTokenStream(...))
         tree = parser.nosFile()
-        builder = ASTBuilder(file_name="example.nos")
+        builder = ASTBuilder(file_name="example.node")
         ast = builder.visit(tree)
     """
 
@@ -86,7 +86,7 @@ class ASTBuilder:
                     continue
                 class_name = child.__class__.__name__
                 # Skip package, imports, EOF, and terminal nodes
-                if 'Decl' in class_name and 'Import' not in class_name:
+                if 'Decl' in class_name and 'Import' not in class_name and 'Package' not in class_name:
                     node = self.visit(child)
                     if node:
                         declarations.append(node)
@@ -236,9 +236,13 @@ class ASTBuilder:
         if hasattr(ctx, 'LIST') and ctx.LIST() is not None:
             element_type = None
             if hasattr(ctx, 'typeSpec') and callable(ctx.typeSpec):
-                child_types = ctx.typeSpec()
-                if child_types and len(child_types) > 0:
-                    element_type = self.visit_typeSpec(child_types[0])
+                # 'LIST LT typeSpec GT' has exactly one nested typeSpec, so
+                # ANTLR returns a single context here, not a list.
+                child_type = ctx.typeSpec()
+                if isinstance(child_type, list):
+                    child_type = child_type[0] if child_type else None
+                if child_type is not None:
+                    element_type = self.visit_typeSpec(child_type)
             return nodes.ListType(
                 location=self._loc(ctx),
                 element_type=element_type
@@ -298,13 +302,19 @@ class ASTBuilder:
     # Expressions
     # ==========================================================================
 
-    # ==========================================================================
-    # Expressions
-    # ==========================================================================
-
     def visit_expression(self, ctx) -> nodes.Expression:
-        """Visit root expression (delegates to labeled sub-visitors)."""
-        return self.visit_children(ctx)[0] if ctx and ctx.children else None
+        """Visit an expression (dispatches to the labeled alternative's visitor).
+
+        ``expression`` only has labeled alternatives, so ``ctx`` is e.g. a
+        ``MultiplicativeExprContext``. Visiting its *children* instead would
+        silently drop everything but the left operand (``2 * 5`` -> ``2``).
+        """
+        if ctx is None:
+            return None
+        if type(ctx).__name__ == 'ExpressionContext':
+            children = self.visit_children(ctx)
+            return children[0] if children else None
+        return self.visit(ctx)
 
     visit_Expression = visit_expression
 
@@ -486,6 +496,20 @@ class ASTBuilder:
                 literal_type="duration"
             )
 
+        if hasattr(ctx, 'LBRACKET') and ctx.LBRACKET() is not None:
+            elements = []
+            expr_list = ctx.expressionList() if hasattr(ctx, 'expressionList') else None
+            if expr_list is not None:
+                for e_ctx in expr_list.expression():
+                    elements.append(self.visit_expression(e_ctx))
+            return nodes.ArrayExpression(location=self._loc(ctx), elements=elements)
+
+        if hasattr(ctx, 'STRUCT') and ctx.STRUCT() is not None:
+            fields = {}
+            for f_ctx in ctx.fieldInitializer():
+                fields[self._get_text(f_ctx.identifier())] = self.visit_expression(f_ctx.expression())
+            return nodes.StructInitializerExpression(location=self._loc(ctx), fields=fields)
+
         if hasattr(ctx, 'TRUE') and ctx.TRUE() is not None:
             return nodes.LiteralExpression(
                 location=self._loc(ctx),
@@ -520,35 +544,31 @@ class ASTBuilder:
             if id_ctx:
                 name = self._get_text(id_ctx)
 
+        # constraint: AT identifier (LPAREN argumentList? RPAREN | expression)?
         args = []
-        if hasattr(ctx, 'expressionList') and callable(ctx.expressionList):
-            el_ctx = ctx.expressionList()
-            if el_ctx and hasattr(el_ctx, 'expression') and callable(el_ctx.expression):
-                exprs = el_ctx.expression()
-                if exprs:
-                    # ANTLR4 returns a list for * or +, but check just in case
-                    if not isinstance(exprs, list):
-                        exprs = [exprs]
-                    for expr_ctx in exprs:
-                        if expr_ctx:
-                            arg = self.visit_expression(expr_ctx)
-                            if arg:
-                                args.append(arg)
+        named_args = {}
+        arg_list = ctx.argumentList() if hasattr(ctx, 'argumentList') else None
+        if arg_list is not None:
+            for arg_ctx in arg_list.argument():
+                arg = self.visit_expression(arg_ctx.expression())
+                if arg is None:
+                    continue
+                if arg_ctx.identifier() is not None:  # name=value
+                    named_args[self._get_text(arg_ctx.identifier())] = arg
+                else:
+                    args.append(arg)
         elif hasattr(ctx, 'expression') and callable(ctx.expression):
-            exprs = ctx.expression()
-            if exprs:
-                if not isinstance(exprs, list):
-                    exprs = [exprs]
-                for expr_ctx in exprs:
-                    if expr_ctx:
-                        arg = self.visit_expression(expr_ctx)
-                        if arg:
-                            args.append(arg)
+            expr_ctx = ctx.expression()
+            if expr_ctx is not None:
+                arg = self.visit_expression(expr_ctx)
+                if arg is not None:
+                    args.append(arg)
 
         return nodes.Constraint(
             location=self._loc(ctx),
             name=name,
-            arguments=args
+            arguments=args,
+            named_arguments=named_args
         )
 
     # ==========================================================================
@@ -749,6 +769,7 @@ class ASTBuilder:
             name=name,
             message_type=msg_type,
             topic=topic,
+            qos=self._qos_from_constraints(constraints),
             constraints=constraints
         )
 
@@ -795,6 +816,7 @@ class ASTBuilder:
             name=name,
             message_type=msg_type,
             topic=topic,
+            qos=self._qos_from_constraints(constraints),
             constraints=constraints
         )
 
@@ -1164,11 +1186,21 @@ class ASTBuilder:
                                         if val:
                                             params[key] = val
 
+        remaps = {}
+        if hasattr(ctx, 'nodeConfig') and callable(ctx.nodeConfig):
+            for config in ctx.nodeConfig():
+                if config is not None and config.REMAP() is not None:
+                    for remap_ctx in config.remapDecl():
+                        remaps[self._get_text(remap_ctx.identifier())] = \
+                            self._strip_quotes(remap_ctx.STRING_LITERAL().getText())
+
         return nodes.NodeInstance(
             location=self._loc(ctx),
             name=name,
             node_type=node_type,
-            parameters=params
+            parameters=params,
+            remaps=remaps,
+            constraints=self._constraints(ctx)
         )
 
     def visit_ContainerDecl(self, ctx) -> nodes.ContainerDecl:
@@ -1230,7 +1262,8 @@ class ASTBuilder:
             location=self._loc(ctx),
             name=name,
             component_type=component_type,
-            parameters=params
+            parameters=params,
+            constraints=self._constraints(ctx)
         )
 
     def visit_IncludeDecl(self, ctx) -> nodes.IncludeDecl:
@@ -1244,7 +1277,9 @@ class ASTBuilder:
         elif hasattr(ctx, 'identifier') and callable(ctx.identifier):
             id_ctx = ctx.identifier()
             if id_ctx:
-                target = self._get_text(id_ctx)
+                # An identifier names another NOS launch declaration.
+                target = nodes.IdentifierExpression(location=self._loc(id_ctx),
+                                                    name=self._get_text(id_ctx))
 
         # Get arguments
         if hasattr(ctx, 'includeArgs') and callable(ctx.includeArgs):
@@ -1269,12 +1304,13 @@ class ASTBuilder:
         )
 
     def visit_LifecycleManagerDecl(self, ctx) -> nodes.LifecycleManagerDecl:
-        """Visit lifecycle manager declaration."""
+        """Visit lifecycle manager declaration: lifecycle manager <name> { ... }"""
         name = ""
         if hasattr(ctx, 'identifier') and callable(ctx.identifier):
-            id_ctx = ctx.identifier()
-            if id_ctx:
-                name = self._get_text(id_ctx)
+            # 'LIFECYCLE identifier identifier': the second identifier is the name.
+            ids = ctx.identifier()
+            if ids:
+                name = self._get_text(ids[-1])
 
         managed_nodes = []
         if hasattr(ctx, 'managesBlock') and callable(ctx.managesBlock):
@@ -1564,6 +1600,44 @@ class ASTBuilder:
     # ==========================================================================
     # Helper Methods
     # ==========================================================================
+
+    # @qos(reliable, transient_local, keep_last, depth=10)
+    QOS_WORDS = {
+        'reliable': ('reliability', 'reliable'),
+        'best_effort': ('reliability', 'best_effort'),
+        'volatile': ('durability', 'volatile'),
+        'transient_local': ('durability', 'transient_local'),
+        'keep_last': ('history', 'keep_last'),
+        'keep_all': ('history', 'keep_all'),
+    }
+
+    def _qos_from_constraints(self, constraints: List[nodes.Constraint]) -> Optional[nodes.QoSConfig]:
+        """Build the QoSConfig described by a ``@qos(...)`` constraint, if any.
+
+        Unknown settings are left for the semantic analyzer to report.
+        """
+        qos_constraint = next((c for c in constraints if c.name == 'qos'), None)
+        if qos_constraint is None:
+            return None
+        qos = nodes.QoSConfig(location=qos_constraint.location)
+        for arg in qos_constraint.arguments:
+            if isinstance(arg, nodes.IdentifierExpression) and arg.name in self.QOS_WORDS:
+                attr, value = self.QOS_WORDS[arg.name]
+                setattr(qos, attr, value)
+        depth = qos_constraint.named_arguments.get('depth')
+        if isinstance(depth, nodes.LiteralExpression) and depth.literal_type == 'int':
+            qos.depth = depth.value
+        return qos
+
+    def _constraints(self, ctx) -> List[nodes.Constraint]:
+        """Visit the ``constraint*`` children of a rule."""
+        result = []
+        if hasattr(ctx, 'constraint') and callable(ctx.constraint):
+            for c_ctx in ctx.constraint():
+                constraint = self.visit(c_ctx)
+                if constraint is not None:
+                    result.append(constraint)
+        return result
 
     def _get_text(self, ctx) -> str:
         """Safely get text from a context."""

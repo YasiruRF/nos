@@ -1,0 +1,78 @@
+package nos_examples_chat
+version "0.1.0"
+depends: ["rclpy", "std_msgs"]
+
+# A timer-driven talker and a listener, plus launch files that wire them up.
+
+node Talker {
+    parameters {
+        greeting: string = "hello \"ROS\""
+        period: duration = 100ms
+        repeat: int = 2 @range(1, 10)
+    }
+
+    publications {
+        chatter: std_msgs::String @topic("chatter")
+    }
+
+    on_init -> {
+        self._count = 0
+        self.create_timer(${period}, self.tick)
+        self.get_logger().info(f"Talker ready, period={${period}}s")
+    }
+
+    on tick() -> {
+        self._count += 1
+        msg = String()
+        msg.data = f"{${greeting}} #{self._count}" * 1
+        for _ in range(${repeat}):
+            self.chatter.publish(msg)
+    }
+
+    on_shutdown -> {
+        self.get_logger().info(f"Talker sent {self._count} ticks")
+    }
+}
+
+node Listener {
+    subscriptions {
+        chatter: std_msgs::String @topic("chatter")
+    }
+
+    on_init -> {
+        self._heard = 0
+    }
+
+    on chatter_received(msg: std_msgs::String) -> {
+        self._heard += 1
+        self.get_logger().info(f"I heard: {msg.data}")
+    }
+
+    on_shutdown -> {
+        self.get_logger().info(f"Listener heard {self._heard} messages")
+    }
+}
+
+launch Chat {
+    arguments {
+        period: float = 0.5 @description("Talker period in seconds")
+        greeting: string = "hi"
+        verbose: bool = true
+    }
+
+    group chat @namespace("chat") {
+        talker: Talker {
+            parameters: { period: period  greeting: greeting }
+            remap: { chatter -> "/chat/out" }
+        }
+        listener: Listener {
+            remap: { chatter -> "/chat/out" }
+        }
+    }
+}
+
+launch ChatBringup {
+    include Chat { args: { period: 0.25  verbose: false } }
+    include "demo_nodes_py/launch/extra.launch.py" { args: { rate: 5 } }
+    include "local_extras.launch.py" { }
+}

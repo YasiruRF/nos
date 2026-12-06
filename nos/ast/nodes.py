@@ -204,6 +204,7 @@ class Constraint(ASTNode):
     """Constraint annotation: @range(0, 100)"""
     name: str
     arguments: List[Expression] = field(default_factory=list)
+    named_arguments: Dict[str, Expression] = field(default_factory=dict)
 
 
 # =============================================================================
@@ -322,6 +323,7 @@ class NodeInstance(ASTNode):
     parameters: Dict[str, Expression] = field(default_factory=dict)
     remaps: Dict[str, str] = field(default_factory=dict)
     condition: Optional[Expression] = None
+    constraints: List[Constraint] = field(default_factory=list)
 
 
 @dataclass
@@ -338,6 +340,7 @@ class ComponentInstance(ASTNode):
     name: str
     component_type: str
     parameters: Dict[str, Expression] = field(default_factory=dict)
+    constraints: List[Constraint] = field(default_factory=list)
 
 
 @dataclass

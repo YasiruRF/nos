@@ -1,6 +1,6 @@
 # NOS Language Support for VS Code
 
-This extension provides syntax highlighting and bracket matching support for the Node Orchestration System (NOS) DSL files (`.nos`, `.node`, `.interface`).
+This extension provides syntax highlighting and bracket matching support for the Node Orchestration System (NOS) DSL source files (`.node`).
 
 ## Features
 
@@ -14,7 +14,7 @@ To load the extension locally into your VS Code instance:
 
 1. Copy or link this directory to your VS Code extensions directory:
    ```bash
-   ln -s "/media/yasiru/New Volume/Praxis/NOS/nos/extensions/vscode-nos" ~/.vscode/extensions/vscode-nos
+   ln -s "$(pwd)/nos/extensions/vscode-nos" ~/.vscode/extensions/vscode-nos   # run from the repository root
    ```
 2. Restart VS Code.
-3. Open any `.nos` file to see the highlighting active!
+3. Open any `.node` file to see the highlighting active!

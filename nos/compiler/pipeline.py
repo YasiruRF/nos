@@ -9,7 +9,6 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 import hashlib
 import json
-import re
 import subprocess
 
 # ANTLR4 imports
@@ -24,6 +23,7 @@ from ..ast import nodes
 from ..ast.builder import ASTBuilder
 from ..semantic import SemanticAnalyzer, AnalysisResult
 from ..codegen import PythonGenerator, LaunchTranspiler, GenerationOutput
+from ..codegen import naming
 
 
 class NOSSyntaxError(Exception):
@@ -65,6 +65,7 @@ class CompilationResult:
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     ast: Optional[nodes.ASTNode] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 class CompilerPipeline:
@@ -78,7 +79,7 @@ class CompilerPipeline:
 
     Usage:
         >>> pipeline = CompilerPipeline()
-        >>> result = pipeline.compile_file("input.nos")
+        >>> result = pipeline.compile_file("input.node")
         >>> if result.success:
         ...     pipeline.write_outputs(result, "output_dir/")
         ...     print(f"Generated {len(result.files)} files")
@@ -111,7 +112,7 @@ class CompilerPipeline:
         """Compile a single NOS source file.
 
         Args:
-            file_path: Path to .nos, .node, or .interface file
+            file_path: Path to a .node source file
 
         Returns:
             CompilationResult with generated files or errors
@@ -153,9 +154,12 @@ class CompilerPipeline:
 
             generated = self._generate(ast, analysis.symbol_table)
             result.files = generated.files
+            result.metadata = generated.metadata
+            result.warnings.extend(generated.warnings)
 
-            if hasattr(generated, 'security_errors') and generated.security_errors:
+            if generated.security_errors or generated.errors:
                 result.errors.extend(generated.security_errors)
+                result.errors.extend(generated.errors)
                 result.success = False
                 return result
 
@@ -201,9 +205,12 @@ class CompilerPipeline:
             # Generate
             generated = self._generate(ast, analysis.symbol_table)
             result.files = generated.files
+            result.metadata = generated.metadata
+            result.warnings.extend(generated.warnings)
 
-            if hasattr(generated, 'security_errors') and generated.security_errors:
+            if generated.security_errors or generated.errors:
                 result.errors.extend(generated.security_errors)
+                result.errors.extend(generated.errors)
                 result.success = False
                 return result
 
@@ -218,7 +225,7 @@ class CompilerPipeline:
         """Parse a source file into AST using ANTLR4.
 
         Args:
-            file_path: Path to .nos, .node, or .interface file
+            file_path: Path to a .node source file
 
         Returns:
             Root AST node or None if parsing fails
@@ -291,26 +298,35 @@ class CompilerPipeline:
         return analyzer.analyze(ast)
 
     def _generate(self, ast: nodes.ASTNode, symbol_table: Any) -> GenerationOutput:
-        """Generate target code from AST."""
+        """Generate target code from AST.
+
+        Each generator owns a distinct set of files; two generators emitting
+        the same path is an internal error rather than a silent overwrite.
+        """
         output = GenerationOutput()
 
         if self.target == 'python':
-            # Generate Python nodes
-            node_gen = PythonGenerator(self.options)
-            node_output = node_gen.generate(ast, symbol_table)
-            output.files.update(node_output.files)
-            
-            if hasattr(node_output, 'security_errors') and node_output.security_errors:
-                output.security_errors = node_output.security_errors
+            generators = [PythonGenerator(self.options), LaunchTranspiler(self.options)]
+        else:
+            raise NotImplementedError(f"Target '{self.target}' is not supported yet")
 
-            # Generate launch files
-            launch_gen = LaunchTranspiler(self.options)
-            launch_output = launch_gen.generate(ast, symbol_table)
-            output.files.update(launch_output.files)
-
-        elif self.target == 'cpp':
-            # TODO: Implement C++ generator
-            pass
+        for generator in generators:
+            part = generator.generate(ast, symbol_table)
+            clashes = sorted(set(part.files) & set(output.files))
+            if clashes:
+                raise RuntimeError(
+                    f"internal error: {type(generator).__name__} generated files that another "
+                    f"generator already produced: {', '.join(clashes)}"
+                )
+            output.files.update(part.files)
+            output.security_errors.extend(part.security_errors)
+            # a problem found at several use sites is reported once
+            output.errors.extend(e for e in dict.fromkeys(part.errors) if e not in output.errors)
+            output.warnings.extend(w for w in dict.fromkeys(part.warnings) if w not in output.warnings)
+            for dep in part.metadata.get('exec_depends', []):
+                deps = output.metadata.setdefault('exec_depends', [])
+                if dep not in deps:
+                    deps.append(dep)
 
         return output
 
@@ -336,7 +352,10 @@ class CompilerPipeline:
                 package_name = self._extract_package_name(result.ast)
                 package_root = workspace_path / "src" / package_name
 
-                self._generate_ros2_package_scaffold(package_root, package_name, result.files)
+                self._generate_ros2_package_scaffold(
+                    package_root, package_name, result.files,
+                    result.metadata.get('exec_depends', [])
+                )
                 self._write_ros2_sources(package_root, package_name, result.files)
 
                 if self.auto_build:
@@ -360,24 +379,7 @@ class CompilerPipeline:
 
     def _extract_package_name(self, ast: Optional[nodes.ASTNode]) -> str:
         """Extract a valid ROS2 package name from AST."""
-        candidate = "nos_generated"
-
-        if isinstance(ast, nodes.File):
-            if ast.package and ast.package.name:
-                candidate = ast.package.name
-            elif ast.declarations:
-                first_decl = ast.declarations[0]
-                if hasattr(first_decl, 'name') and getattr(first_decl, 'name'):
-                    candidate = getattr(first_decl, 'name')
-        elif ast and hasattr(ast, 'name') and getattr(ast, 'name'):
-            candidate = getattr(ast, 'name')
-
-        sanitized = re.sub(r'[^a-zA-Z0-9_]', '_', candidate).lower()
-        if not sanitized:
-            sanitized = "nos_generated"
-        if sanitized[0].isdigit():
-            sanitized = f"nos_{sanitized}"
-        return sanitized
+        return naming.ros_package_name(ast)
 
     def _compute_build_fingerprint(self, files: Dict[str, str], package_name: str) -> str:
         """Compute deterministic hash for generated outputs used by build cache."""
@@ -450,7 +452,8 @@ class CompilerPipeline:
         if self.verbose and proc.stdout:
             print(proc.stdout)
 
-    def _generate_ros2_package_scaffold(self, package_root: Path, package_name: str, files: Dict[str, str]) -> None:
+    def _generate_ros2_package_scaffold(self, package_root: Path, package_name: str, files: Dict[str, str],
+                                        exec_depends: Optional[List[str]] = None) -> None:
         """Generate minimal ament_python package scaffolding."""
         package_module_dir = package_root / package_name
         launch_dir = package_root / "launch"
@@ -470,6 +473,11 @@ class CompilerPipeline:
 
         entry_points_block = "\n".join(entry_points) if entry_points else ""
 
+        extra_depends = "".join(
+            f"  <exec_depend>{dep}</exec_depend>\n"
+            for dep in sorted(set(exec_depends or [])) if dep not in ("rclpy", "nos", package_name)
+        )
+
         package_xml = f"""<?xml version="1.0"?>
 <package format="3">
   <name>{package_name}</name>
@@ -482,7 +490,7 @@ class CompilerPipeline:
 
   <exec_depend>rclpy</exec_depend>
   <exec_depend>nos</exec_depend>
-
+{extra_depends}
   <export>
     <build_type>ament_python</build_type>
   </export>

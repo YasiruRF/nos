@@ -27,9 +27,10 @@ NOS (Node Orchestration System) is a declarative domain-specific language design
 
 ### File Extensions and Structure
 
-- `.nos` - Main system definition files
-- `.node` - Reusable node component definitions
-- `.interface` - Message/service/action interface definitions
+- `.node` - NOS source files (packages, node definitions, launch declarations).
+  This is the only accepted extension.
+- `.interface` - Message/service/action interface definitions (design only; not
+  accepted by the compiler today)
 
 ---
 
@@ -37,8 +38,8 @@ NOS (Node Orchestration System) is a declarative domain-specific language design
 
 ### 2.1 Package and Module System
 
-**NOS (.nos)**:
-```nos
+**NOS (.node)**:
+```node
 package robot_navigation
 version "1.0.0"
 depends: ["rclpy", "geometry_msgs", "nav2_bringup", "sensor_msgs"]
@@ -64,7 +65,7 @@ import nav2::components as nav
 ### 2.2 Node Definition
 
 **NOS (.node)**:
-```nos
+```node
 node LidarProcessor {
     # Concise parameter declarations with defaults and constraints
     parameters {
@@ -222,8 +223,8 @@ if __name__ == '__main__':
 
 ### 2.3 Launch System
 
-**NOS Launch (.nos)**:
-```nos
+**NOS Launch (.node)**:
+```node
 launch NavigationStack {
     # Grouping with implicit namespace
     group sensors @namespace("sensors") {
@@ -395,7 +396,7 @@ def generate_launch_description():
 ### 2.4 Topic and Message Handling
 
 **NOS - Message Interface Definition (.interface)**:
-```nos
+```node
 # Automatic message structure validation and serialization
 message SensorFusionOutput @id(1) {
     header: std_msgs::Header
@@ -469,7 +470,7 @@ module robot_navigation {
 ### 2.5 Parameter Management
 
 **NOS - Parameter Schemas**:
-```nos
+```node
 # Centralized parameter schema with validation
 schema RobotConfiguration {
     # Typed parameters with validation
@@ -552,7 +553,7 @@ class RobotConfiguration:
 +-------------+    +--------------+    +--------------+    +-------------+
 |  NOS        |--->|   Parser     |--->|    AST       |--->|   CodeGen   |
 |  Source     |    |  (ANTLR4)    |    |  Validation  |    |  (Python/   |
-|  (.nos)     |    |              |    |              |    |   C++)      |
+|  (.node)    |    |              |    |              |    |   C++)      |
 +-------------+    +--------------+    +--------------+    +------+------+
                                                                   |
                     +--------------+                              |
@@ -683,7 +684,7 @@ private:
 
 ### 3.3 Compilation and Build Integration
 
-**CMakeLists.txt.nos (NOS-aware CMake)**:
+**CMakeLists.txt (NOS-aware CMake)**:
 ```cmake
 nos_package()
 
@@ -695,7 +696,7 @@ nos_generate(
         msg/SensorFusionOutput.interface
         srv/SetNavigationGoal.interface
     LAUNCH
-        launch/navigation_stack.nos
+        launch/navigation_stack.node
     PYTHON
         OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated
     CPP
@@ -763,8 +764,8 @@ ros2 topic list  # Shows NOS topics
 ros2 param list /lidar_processor  # Shows NOS parameters
 
 # NOS adds enhanced commands
-ros2 nos validate  # Validate .nos files without building
-ros2 nos visualize launch navigation_stack.nos  # Generate system diagram
+ros2 nos validate  # Validate .node files without building
+ros2 nos visualize launch navigation_stack.node  # Generate system diagram
 ros2 nos generate --target=cpp  # Trigger code generation
 ros2 nos debug /lidar_processor  # Enhanced debugging with source mapping
 ```
@@ -772,7 +773,7 @@ ros2 nos debug /lidar_processor  # Enhanced debugging with source mapping
 ### 4.2 RViz and Visualization Integration
 
 **NOS - RViz Configuration**:
-```nos
+```node
 visualization NavigationView {
     panels {
         # Auto-populated from node definitions
@@ -802,7 +803,7 @@ visualization NavigationView {
 ### 4.3 rosbag Integration
 
 **NOS - Recording Configuration**:
-```nos
+```node
 record Session @bag("session_{date}.bag") {
     # Selective recording with compression
     topics {
@@ -827,7 +828,7 @@ record Session @bag("session_{date}.bag") {
 ### 4.4 Testing Integration
 
 **NOS - Node Testing**:
-```nos
+```node
 test LidarProcessorTest {
     # Test fixture
     setup {
@@ -870,7 +871,7 @@ test LidarProcessorTest {
 ### 5.1 Distributed System Coordination
 
 **NOS - Multi-Robot Coordination**:
-```nos
+```node
 swarm RobotFleet @count(${fleet_size}) {
     robot: Robot {
         namespace: "robot_${index}"
@@ -904,7 +905,7 @@ swarm RobotFleet @count(${fleet_size}) {
 ### 5.2 Behavior Trees Integration
 
 **NOS - Behavior Trees**:
-```nos
+```node
 behavior_tree NavigateToGoal {
     root: sequence {
         # Actions reference NOS nodes
@@ -933,7 +934,7 @@ behavior_tree NavigateToGoal {
 ### 5.3 Simulation Integration
 
 **NOS - Gazebo Integration**:
-```nos
+```node
 simulation NavigationSimulation {
     world: "office_building.world"
     physics: { real_time_factor: 1.0, max_step_size: 0.001 }
@@ -965,8 +966,8 @@ simulation NavigationSimulation {
 ### 6.1 Gradual Migration Strategy
 
 ```
-Phase 1: Launch files (.py/.xml -> .nos)
-Phase 2: Node parameters (yaml -> .nos schema)
+Phase 1: Launch files (.py/.xml -> .node)
+Phase 2: Node parameters (yaml -> .node schema)
 Phase 3: New nodes in NOS
 Phase 4: Legacy node wrappers
 Phase 5: Full NOS adoption
@@ -975,7 +976,7 @@ Phase 5: Full NOS adoption
 ### 6.2 Interoperability Wrappers
 
 **NOS - Wrapping Existing Nodes**:
-```nos
+```node
 external_node LegacyPlanner @package("nav2_planner") {
     executable: "planner_server"
     parameters: {
