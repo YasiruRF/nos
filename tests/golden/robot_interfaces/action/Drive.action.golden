@@ -1,0 +1,7 @@
+Pose2D target
+float64 max_speed 0.5
+---
+bool reached
+int64 attempts 1
+---
+float64 remaining

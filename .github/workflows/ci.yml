@@ -96,6 +96,25 @@ jobs:
         run: |
           source /opt/ros/humble/setup.bash
           python3 tests/ros/check_launch_conditions.py
+      - name: Build a generated interface package with rosidl
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon --help >/dev/null 2>&1 || apt-get install -y python3-colcon-common-extensions
+          nos examples/robot_interfaces.node -o /tmp/ifaces --no-build
+          cd /tmp/ifaces/ros2_ws && colcon build --packages-select robot_interfaces
+          source install/setup.bash
+          python3 -c "
+          from robot_interfaces.msg import Pose2D, Path2D
+          from robot_interfaces.srv import SetGoal
+          from robot_interfaces.action import Drive
+          p = Pose2D()
+          assert (p.theta, p.frame) == (0.0, 'map'), p
+          assert list(Path2D().tags) == ['planned', '2d']
+          assert SetGoal.Response().accepted is False
+          assert Drive.Goal().max_speed == 0.5 and Drive.Result().attempts == 1
+          print('interfaces OK')
+          "
 
   package:
     timeout-minutes: 20

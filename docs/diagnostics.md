@@ -15,12 +15,14 @@ traceback and please file an issue).
 | E006 | error | Member not found on a struct |
 | E007 | error | Member not found in an imported scope |
 | E008 | error | Unknown package: add it to `depends:` or `import` it |
-| E010 | error | `message` / `service` / `action` interface declarations are parsed but not supported yet |
+| E010 | error | A package declares `message` / `service` / `action` interfaces and also nodes or launch files (ROS 2 builds interfaces in a package of their own) |
 | E011 | error | Duplicate callback (for example two `on_init`) |
 | E012 | error | A `@constraint` is used on the wrong kind of declaration or with the wrong number of arguments |
 | E013 | error | Invalid `@qos` setting or value |
 | E014 | error | `@range` minimum is greater than the maximum |
 | E015 | error | A literal default does not match the declared type |
+| E016 | error | Invalid or duplicate interface or field name (interfaces are `CamelCase`, fields `lower_snake_case`) |
+| E017 | error | A field type or default ROS 2 interfaces cannot express (inline `struct`, nested `list`, a default on a message, `duration` or `time` field) |
 | W001-W005 | warning | Duplicate subscription / publication / service / action / component name |
 | W009 | warning | Duplicate import |
 | W020 | warning | Unknown `@constraint` |

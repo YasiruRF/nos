@@ -34,7 +34,8 @@ def pyflakes(code: str) -> str:
 @pytest.mark.parametrize("stem", PROGRAMS)
 def test_generated_code_is_pyflakes_clean(stem):
     for name, content in compile_fixture(stem).files.items():
-        assert pyflakes(content) == "", f"{stem}: {name}"
+        if name.endswith(".py"):
+            assert pyflakes(content) == "", f"{stem}: {name}"
 
 
 @pytest.mark.parametrize("stem", PROGRAMS)
@@ -44,12 +45,15 @@ def test_matches_golden_files(stem):
 
     if os.environ.get("NOS_UPDATE_GOLDEN"):
         target.mkdir(parents=True, exist_ok=True)
-        for old in target.glob("*"):
+        for old in target.rglob("*.golden"):
             old.unlink()
         for name, content in files.items():
-            (target / f"{name}.golden").write_text(content)
+            path = target / f"{name}.golden"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
 
-    expected = {p.name[: -len(".golden")]: p.read_text() for p in target.glob("*.golden")}
+    # interface definitions are generated as msg/X.msg, srv/X.srv, action/X.action
+    expected = {p.relative_to(target).as_posix()[: -len(".golden")]: p.read_text() for p in target.rglob("*.golden")}
     assert set(files) == set(expected), "generated file set changed"
     for name, content in files.items():
         assert content == expected[name], f"{stem}/{name} differs from its golden file"
