@@ -230,3 +230,13 @@ class TestHelpers:
         assert safe_filename("ok.node") == "ok.node"
         with pytest.raises(PathError):
             safe_filename("../ok.node")
+
+
+class TestMain:
+    def test_help_exits_without_starting_a_server(self, capsys):
+        from nos.codeblock.main import main
+
+        with pytest.raises(SystemExit) as exc:
+            main(["--help"])
+        assert exc.value.code == 0
+        assert "--no-browser" in capsys.readouterr().out

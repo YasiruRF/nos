@@ -13,6 +13,7 @@ files, so it is locked down:
 - request bodies are size-limited.
 """
 
+import argparse
 import http.server
 import json
 import logging
@@ -248,15 +249,25 @@ def make_server(port: int = DEFAULT_PORT, workdir: Optional[Path] = None, host: 
 
 
 def main(argv: Optional[list] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="nos-codeblock",
+        description="Visual CodeBlock editor for NOS .node files (serves on 127.0.0.1 only).",
+    )
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to try first (default: {DEFAULT_PORT})")
+    parser.add_argument("--dir", type=Path, default=None, help="directory to save files in (default: current)")
+    parser.add_argument("--no-browser", action="store_true", help="do not open a web browser")
+    args = parser.parse_args(argv)
+
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
 
-    server = make_server()
+    server = make_server(port=args.port, workdir=args.dir)
     port = server.server_address[1]
     url = f"http://localhost:{port}/"
     print(f"Starting NOS Visual CodeBlock editor on {url}")
     print(f"Files are saved under {server.workdir}")
 
-    webbrowser.open(url)
+    if not args.no_browser:
+        webbrowser.open(url)
 
     try:
         server.serve_forever()
