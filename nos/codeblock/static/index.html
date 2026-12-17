@@ -876,9 +876,7 @@
                 } else if (cb.type === 'callback') {
                     const event = cb.fields.find(f => f.name === 'event').value;
                     const body = cb.fields.find(f => f.name === 'body').value;
-                    const lines = body.split('
-').map(l => `        ${l}`).join('
-');
+                    const lines = body.split('\n').map(l => `        ${l}`).join('\n');
                     
                     if (event === 'on_init' || event === 'on_shutdown') {
                         out += `    ${event} -> {
@@ -971,7 +969,7 @@ ${lines}
                 if (data.success) {
                     showToast(`Successfully compiled and exported to ${outputDir}!`, "success");
                 } else {
-                    const errStr = data.errors.join('\n');
+                    const errStr = (data.errors || [data.error || 'Unknown error']).join('\n');
                     showToast("Compilation Failed:\n" + errStr, "error");
                 }
             })

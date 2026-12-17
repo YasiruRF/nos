@@ -68,6 +68,10 @@ def safe_filename(name: str) -> str:
 class EditorServer(http.server.HTTPServer):
     """HTTP server that carries the per-session state the handler checks."""
 
+    # With SO_REUSEADDR, Windows lets a second listener bind a port that is
+    # already in use, so the ephemeral-port fallback in make_server never ran.
+    allow_reuse_address = False
+
     def __init__(self, address, handler, workdir: Path, token: str):
         super().__init__(address, handler)
         self.workdir = workdir.resolve()

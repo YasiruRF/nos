@@ -2,7 +2,11 @@
 
 import http.client
 import json
+import re
+import shutil
+import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -63,6 +67,19 @@ class TestBinding:
 
 
 class TestGet:
+    @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+    def test_editor_script_parses(self, tmp_path):
+        page = Path(__file__).resolve().parents[2] / "nos" / "codeblock" / "static" / "index.html"
+        scripts = re.findall(r"<script>(.*?)</script>", page.read_text(encoding="utf-8"), re.S)
+        assert scripts
+        js = tmp_path / "editor.js"
+        js.write_text("\n".join(scripts), encoding="utf-8")
+        result = subprocess.run(["node", "--check", str(js)], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+
+    def test_server_does_not_reuse_addresses(self, server):
+        assert server.allow_reuse_address is False
+
     def test_serves_page_with_token_and_no_external_fonts(self, server):
         status, body = request(server, "GET", "/")
         text = body.decode()
