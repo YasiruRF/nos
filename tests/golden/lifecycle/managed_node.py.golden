@@ -49,7 +49,7 @@ class ManagedBase(NOSLifecycleNode):
 
 
     def _teardown_communications(self):
-        self.destroy_publisher(self.status)
+        self.destroy_lifecycle_publisher(self.status)
 
     def on_configure(self, state):
         """Create publishers, subscriptions, services and actions."""

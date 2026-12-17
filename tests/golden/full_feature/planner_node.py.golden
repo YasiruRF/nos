@@ -170,7 +170,7 @@ class PlannerBase(NOSLifecycleNode):
 
     def _teardown_communications(self):
         self.destroy_subscription(self._odom_sub)
-        self.destroy_publisher(self.path)
+        self.destroy_lifecycle_publisher(self.path)
         self.destroy_service(self._add_srv)
         self.destroy_client(self.add_client)
         self._goto_action_server.destroy()

@@ -860,8 +860,11 @@ class PythonGenerator(CodeGenerator):
         body = []
         for sub in node.subscriptions:
             body.append(f"        self.destroy_subscription(self._{sub.name}_sub)")
+        # Lifecycle publishers are also tracked by the lifecycle mixin, which
+        # destroy_lifecycle_publisher removes them from.
+        destroy_pub = "destroy_lifecycle_publisher" if self._is_lifecycle(node) else "destroy_publisher"
         for pub in node.publications:
-            body.append(f"        self.destroy_publisher(self.{self._escape_identifier(pub.name)})")
+            body.append(f"        self.{destroy_pub}(self.{self._escape_identifier(pub.name)})")
         for svc in node.services:
             name = self._escape_identifier(svc.name)
             if self._is_client(svc):

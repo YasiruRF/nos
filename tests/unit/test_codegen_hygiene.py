@@ -55,7 +55,7 @@ node N {
         assert "_setup_communications" not in init
         assert "def on_configure" in code
         assert "def on_cleanup" in code
-        assert "self.destroy_publisher(self.p)" in code
+        assert "self.destroy_lifecycle_publisher(self.p)" in code
 
     def test_lifecycle_publisher_is_used(self):
         assert "create_lifecycle_publisher" in node_source(compile_ok(self.SRC))

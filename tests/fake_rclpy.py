@@ -135,6 +135,9 @@ class FakeLifecycleNode(FakeNode):
     def create_lifecycle_publisher(self, *a, **k):
         return self._create("lifecycle_publisher", *a, **k)
 
+    def destroy_lifecycle_publisher(self, e):
+        return self._destroy("lifecycle_publisher", e)
+
     def on_configure(self, state):
         return TransitionCallbackReturn.SUCCESS
 

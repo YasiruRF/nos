@@ -65,7 +65,7 @@ def test_lifecycle_transitions_run_without_exceptions(load):
     assert node.on_activate(state) is ok
     assert node.on_deactivate(state) is ok
     assert node.on_cleanup(state) is ok
-    assert [k for k, _ in node.destroyed] == ["publisher"]
+    assert [k for k, _ in node.destroyed] == ["lifecycle_publisher"]
     # configure again after cleanup creates a fresh publisher
     assert node.on_configure(state) is ok
     assert [k for k, _ in node.entities].count("lifecycle_publisher") == 2
