@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: flake8
+        run: flake8 nos tests
+      - name: mypy
+        run: mypy nos
+      - name: black (check only)
+        run: black --check nos tests
+      - name: isort (check only)
+        run: isort --check-only nos tests
+
+  test:
+    timeout-minutes: 20
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          # setup-python has no 3.9 build for the newest Ubuntu runner image
+          - os: ubuntu-22.04
+            python-version: "3.9"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: pytest with coverage
+        run: pytest --cov=nos --cov-report=term-missing --cov-report=xml
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: coverage-xml
+          path: coverage.xml
+
+  # The generated nodes are imported against a real rclpy, with ROS sourced.
+  ros:
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    container: ros:humble
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NOS
+        shell: bash
+        run: |
+          apt-get update && apt-get install -y python3-pip
+          # Ubuntu 22.04's pip/setuptools predate PEP 621 metadata and would
+          # install the project as "UNKNOWN" without its dependencies.
+          python3 -m pip install --upgrade pip setuptools wheel
+          python3 -m pip install -e ".[dev]"
+      - name: Tests with ROS 2 sourced
+        shell: bash
+        env:
+          # ROS ships pytest plugins (launch_testing, ...) that need extra packages
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          source /opt/ros/humble/setup.bash
+          python3 -m pytest -p no:cacheprovider
+      - name: Compile and import a generated node against the real rclpy
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          nos examples/publisher.node -o /tmp/out --no-build
+          cd /tmp/out/ros2_ws/src/demo_pub
+          python3 -c "import demo_pub.talker_node as m; print('imported', m.TalkerBase)"
+          colcon --help >/dev/null 2>&1 || apt-get install -y python3-colcon-common-extensions
+          cd /tmp/out/ros2_ws && colcon build --packages-select demo_pub
+      - name: Evaluate generated launch conditions with the real launch package
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          python3 tests/ros/check_launch_conditions.py
+
+  package:
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build twine
+      - name: Build sdist and wheel
+        run: python -m build
+      - name: twine check
+        run: twine check dist/*
+      - name: Install the wheel in a clean environment
+        run: |
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install dist/*.whl
+          /tmp/venv/bin/nos --version
+          /tmp/venv/bin/nos --help > /dev/null
+          /tmp/venv/bin/nos-codeblock --help > /dev/null
+      - name: Wheel contains the grammar, editor page and VS Code extension
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          for needle in (
+              "nos/grammar/NOSParser.g4",
+              "nos/grammar/NOSLexer.g4",
+              "nos/codeblock/static/index.html",
+              "nos/extensions/vscode-nos/package.json",
+              "nos/extensions/vscode-nos/syntaxes/nos.tmLanguage.json",
+          ):
+              assert needle in names, f"missing from wheel: {needle}"
+          PY
+      - name: Compile an example from the installed wheel
+        run: |
+          /tmp/venv/bin/nos examples/publisher.node -o /tmp/out --no-build
+          test -f /tmp/out/ros2_ws/src/demo_pub/package.xml
