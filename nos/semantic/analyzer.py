@@ -7,6 +7,7 @@ Orchestrates semantic analysis passes including:
 - Reference resolution
 """
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional, Set, Tuple
@@ -112,6 +113,17 @@ class AnalysisResult:
         return [d for d in self.diagnostics if d.severity == DiagnosticSeverity.WARNING]
 
 
+def _is_literal(expr: nodes.Expression) -> bool:
+    """A literal, a negated number or a list of those (usable as an interface default)."""
+    if isinstance(expr, nodes.LiteralExpression):
+        return expr.literal_type in ("bool", "int", "float", "string")
+    if isinstance(expr, nodes.UnaryExpression) and expr.operator == "-":
+        return isinstance(expr.operand, nodes.LiteralExpression) and expr.operand.literal_type in ("int", "float")
+    if isinstance(expr, nodes.ArrayExpression):
+        return all(_is_literal(e) and not isinstance(e, nodes.ArrayExpression) for e in expr.elements)
+    return False
+
+
 class SemanticAnalyzer(ASTVisitor):
     """Main semantic analyzer for NOS.
 
@@ -134,7 +146,7 @@ class SemanticAnalyzer(ASTVisitor):
         ...         print(error)
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.symbol_table = SymbolTable()
         self.diagnostics: List[Diagnostic] = []
         self.current_node: Optional[str] = None
@@ -142,6 +154,9 @@ class SemanticAnalyzer(ASTVisitor):
         self.known_packages: Set[str] = set(BUILTIN_PACKAGES)
         # `import pkg::Type [as Alias]` -> {local name: (pkg, Type)}
         self.imported_types: Dict[str, Tuple[str, str]] = {}
+        # This file's package and the message/service/action names it declares
+        self.package_name: Optional[str] = None
+        self.interface_names: Set[str] = set()
 
     def analyze(self, ast: nodes.ASTNode) -> AnalysisResult:
         """Analyze an AST and return results.
@@ -157,7 +172,7 @@ class SemanticAnalyzer(ASTVisitor):
         self.current_node = None
         self._collect_packages(ast)
 
-        self._reject_interface_declarations(ast)
+        self._check_interface_declarations(ast)
         self._warn_ungenerated_features(ast)
 
         # Pass 1: Build symbol table
@@ -172,8 +187,12 @@ class SemanticAnalyzer(ASTVisitor):
         """Work out which interface packages and types the source may refer to."""
         self.known_packages = set(BUILTIN_PACKAGES)
         self.imported_types = {}
+        self.package_name = None
+        self.interface_names = set()
         if not isinstance(ast, nodes.File):
             return
+        if ast.package:
+            self.package_name = ast.package.name
 
         if ast.package:
             self.known_packages.update(ast.package.dependencies)
@@ -207,25 +226,110 @@ class SemanticAnalyzer(ASTVisitor):
                         "W024",
                     )
 
-    def _reject_interface_declarations(self, ast: nodes.ASTNode):
-        """Interface declarations parse but nothing generates .msg/.srv/.action yet."""
+    _INTERFACE_NAME = re.compile(r"[A-Z][A-Za-z0-9]*\Z")
+    _FIELD_NAME = re.compile(r"[a-z](?:[a-z0-9]|_(?!_))*\Z")
+
+    def _check_interface_declarations(self, ast: nodes.ASTNode):
+        """Validate message/service/action declarations against the ROS 2 rules.
+
+        A package that declares interfaces becomes an ament_cmake interface
+        package, so it cannot also hold (ament_python) nodes or launch files.
+        """
         if not isinstance(ast, nodes.File):
             return
-        for decl in ast.declarations:
-            if not isinstance(decl, nodes.InterfaceDecl):
-                continue
-            for item in decl.declarations:
-                kind = {
-                    nodes.MessageDecl: "message",
-                    nodes.ServiceInterfaceDecl: "service",
-                    nodes.ActionInterfaceDecl: "action",
-                }.get(type(item), "interface")
+        interfaces = [
+            item for decl in ast.declarations if isinstance(decl, nodes.InterfaceDecl) for item in decl.declarations
+        ]
+        self.interface_names = {item.name for item in interfaces}
+        if not interfaces:
+            return
+
+        others = [d for d in ast.declarations if isinstance(d, (nodes.NodeDecl, nodes.LaunchDecl))]
+        if others:
+            self._add_error(
+                "A package that declares message/service/action interfaces cannot also declare nodes "
+                "or launch files; put the interfaces in a package of their own (for example "
+                f"'{self.package_name or 'my'}_interfaces') and add it to 'depends:'",
+                others[0].location,
+                "E010",
+            )
+
+        seen: Set[str] = set()
+        for item in interfaces:
+            kind = {
+                nodes.MessageDecl: "message",
+                nodes.ServiceInterfaceDecl: "service",
+                nodes.ActionInterfaceDecl: "action",
+            }[type(item)]
+            if not self._INTERFACE_NAME.match(item.name):
                 self._add_error(
-                    f"{kind.capitalize()} interface declarations are not supported yet "
-                    f"('{getattr(item, 'name', '')}'); define the {kind} in a ROS 2 "
-                    f"interface package and reference it with package::Type",
+                    f"Invalid {kind} name '{item.name}': ROS 2 interface names are CamelCase "
+                    "(start with an uppercase letter, then letters and digits)",
                     item.location,
-                    "E010",
+                    "E016",
+                )
+            if item.name in seen:
+                self._add_error(f"Duplicate interface: '{item.name}'", item.location, "E016")
+            seen.add(item.name)
+
+            sections = {
+                nodes.MessageDecl: lambda i: [("", i.fields)],
+                nodes.ServiceInterfaceDecl: lambda i: [("request", i.request_fields), ("response", i.response_fields)],
+                nodes.ActionInterfaceDecl: lambda i: [
+                    ("goal", i.goal_fields),
+                    ("feedback", i.feedback_fields),
+                    ("result", i.result_fields),
+                ],
+            }[type(item)](item)
+            for section, fields in sections:
+                where = f"{item.name} {section}".strip()
+                names: Set[str] = set()
+                for fld in fields:
+                    self._check_interface_field(fld, where, names)
+
+    def _check_interface_field(self, fld: nodes.FieldDecl, where: str, names: Set[str]) -> None:
+        if not self._FIELD_NAME.match(fld.name) or fld.name.endswith("_"):
+            self._add_error(
+                f"Invalid field name '{fld.name}' in {where}: ROS 2 field names are lowercase "
+                "letters, digits and single underscores, starting with a letter and not ending with '_'",
+                fld.location,
+                "E016",
+            )
+        if fld.name in names:
+            self._add_error(f"Duplicate field '{fld.name}' in {where}", fld.location, "E016")
+        names.add(fld.name)
+
+        element = fld.type
+        while isinstance(element, nodes.ListType):
+            if isinstance(element.element_type, nodes.ListType):
+                self._add_error(
+                    f"Field '{fld.name}' in {where}: nested lists are not supported in ROS 2 interfaces "
+                    "(wrap the inner list in a message)",
+                    fld.location,
+                    "E017",
+                )
+                return
+            element = element.element_type
+        if isinstance(element, nodes.StructType):
+            self._add_error(
+                f"Field '{fld.name}' in {where}: inline struct types are not supported in interfaces "
+                "(declare a message and use it as the field type)",
+                fld.location,
+                "E017",
+            )
+            return
+        if fld.default_value is not None:
+            primitive = isinstance(element, nodes.PrimitiveType) and element.kind not in (
+                nodes.PrimitiveTypeKind.DURATION,
+                nodes.PrimitiveTypeKind.TIME,
+            )
+            literal = _is_literal(fld.default_value)
+            if not (primitive and literal):
+                self._add_error(
+                    f"Field '{fld.name}' in {where}: only bool, int, float, double and string fields "
+                    "(and lists of them) can have a literal default value",
+                    fld.location,
+                    "E017",
                 )
 
     def _add_error(self, message: str, location: nodes.SourceLocation, code: Optional[str] = None):
@@ -616,6 +720,11 @@ class ReferenceResolver(ASTVisitor):
         """
         analyzer = self.analyzer
 
+        # A type declared by this file's own message/service/action declarations
+        if node.name in analyzer.interface_names and node.package in (None, "", analyzer.package_name):
+            node.package = analyzer.package_name or node.package
+            return node
+
         if not node.package:
             imported = analyzer.imported_types.get(node.name)
             if imported:
@@ -777,6 +886,10 @@ class ReferenceResolver(ASTVisitor):
                 arg = c.arguments[0]
                 if not (isinstance(arg, nodes.LiteralExpression) and arg.literal_type == "string"):
                     self.analyzer._add_error(f"@{c.name} takes a string literal", c.location, "E012")
+
+    def visit_FieldDecl(self, node: nodes.FieldDecl) -> None:
+        self._check_default(node)
+        self.visit_children(node)
 
     def visit_ParameterDecl(self, node: nodes.ParameterDecl) -> None:
         self._check_constraints(node.constraints, constraint_registry.PARAMETER)

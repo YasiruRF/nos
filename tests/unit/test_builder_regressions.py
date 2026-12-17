@@ -73,7 +73,12 @@ action A @id(3) { goal { a: int } feedback { b: int } result { c: int } }
         assert [f.name for f in act.feedback_fields] == ["b"]
         assert [f.name for f in act.result_fields] == ["c"]
 
-    def test_compiler_reports_not_supported(self):
+    def test_compiles_to_ros_interface_definitions(self):
+        """#14: interfaces are generated instead of rejected."""
         result = CompilerPipeline().compile_string(self.SRC, "t.node")
-        assert not result.success
-        assert len([e for e in result.errors if "not supported yet" in e]) == 3
+        assert result.success, result.errors
+        assert result.files == {
+            "msg/M.msg": "int64 x\n",
+            "srv/S.srv": "int64 a\n---\nint64 b\n",
+            "action/A.action": "int64 a\n---\nint64 c\n---\nint64 b\n",
+        }

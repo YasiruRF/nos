@@ -1,0 +1,4 @@
+Pose2D[] poses
+builtin_interfaces/Time stamp
+string[] tags ["planned", "2d"]
+geometry_msgs/Point origin

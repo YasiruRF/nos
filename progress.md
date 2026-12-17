@@ -10,6 +10,8 @@
   and type checks, diagnostic codes documented in [docs/diagnostics.md](docs/diagnostics.md).
 - **Python code generation** for nodes (parameters, subscriptions, publications, services, actions,
   lifecycle, callbacks) and **launch files** (arguments, groups, containers, includes).
+- **Interface packages**: `message`/`service`/`action` declarations become `.msg`/`.srv`/`.action`
+  files in an `ament_cmake` package.
 - **CLI** (`nos`), visual editor (`nos-codeblock`), VS Code syntax highlighting.
 - **Sanitizer** for embedded Python (a guard rail, see [docs/security.md](docs/security.md)).
 - **CI**: lint, tests on Python 3.9-3.13, a ROS 2 container job and package checks.
@@ -18,7 +20,6 @@
   `tests/unit/test_callback_formatting.py` and `tests/integration/test_callbacks.py`.
 
 ### Not done yet
-- Message/service/action interface *generation* (declarations parse, E010 is reported).
 - Node `components`, launch event handlers and lifecycle transitions (parsed, warned about).
 - C++ code generation (Phase 2); LSP/IDE support beyond syntax highlighting.
 - Stress tests with large nested launch configurations.

@@ -23,12 +23,14 @@ CASES = {
     "E005": "package a\nnode N { parameters { x: int = missing } }",
     "E006": "package a\nnode N { parameters { s: struct { a: int = 1 }\n y: int = s.zz } }",
     "E008": 'package a\nnode N { publications { p: nope_msgs::T @topic("/x") } }',
-    "E010": "package a\nmessage M @id(1) { x: int }",
+    "E010": "package a\nmessage M @id(1) { x: int }\nnode N { }",
     "E011": "package a\nnode N { on_init -> { pass }\n on_init -> { pass } }",
     "E012": "package a\nnode N { parameters { x: int = 1 @client } }",
     "E013": 'package a\nnode N { subscriptions { s: std_msgs::String @topic("/x") @qos(depth=0) } }',
     "E014": "package a\nnode N { parameters { x: int = 1 @range(3, 2) } }",
     "E015": 'package a\nnode N { parameters { x: int = "text" } }',
+    "E016": "package a\nmessage bad_name @id(1) { x: int }",
+    "E017": "package a\nmessage M @id(1) { x: struct { y: int } }",
     "W001": 'package a\nnode N { subscriptions { s: std_msgs::String @topic("/x")\n'
     ' s: std_msgs::String @topic("/y") } }',
     "W002": 'package a\nnode N { publications { p: std_msgs::String @topic("/x")\n'

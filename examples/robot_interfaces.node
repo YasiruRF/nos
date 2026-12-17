@@ -1,0 +1,46 @@
+// Message, service and action definitions (#14).
+//
+// A file like this compiles to an ament_cmake interface package
+// (msg/, srv/ and action/ files built by rosidl). Nodes use the types from
+// another package that lists it in `depends:`, for example
+// `robot_interfaces::Pose2D`.
+package robot_interfaces version "0.1.0" depends: ["geometry_msgs"]
+
+message Pose2D @id(1) {
+    x: float
+    y: float
+    theta: float = 0.0
+    frame: string = "map"
+}
+
+message Path2D @id(2) {
+    poses: list<Pose2D>
+    stamp: time
+    tags: list<string> = ["planned", "2d"]
+    origin: geometry_msgs::Point
+}
+
+service SetGoal @id(3) {
+    request {
+        target: Pose2D
+        timeout: duration
+    }
+    response {
+        accepted: bool = false
+        reason: string
+    }
+}
+
+action Drive @id(4) {
+    goal {
+        target: Pose2D
+        max_speed: double = 0.5
+    }
+    feedback {
+        remaining: float
+    }
+    result {
+        reached: bool
+        attempts: int = 1
+    }
+}

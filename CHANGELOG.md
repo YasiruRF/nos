@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `message`, `service` and `action` declarations compile to `.msg`, `.srv` and `.action`
+  files in an `ament_cmake` interface package (#14); new diagnostics E016 and E017, and E010
+  now means interfaces were mixed with nodes or launch files in one package.
 - GitHub Actions CI (lint, Python 3.9-3.13 matrix, `ros:humble` job, wheel/sdist checks),
   `pyproject.toml`, `.flake8`.
 - Golden-file snapshots and `pyflakes` checks for generated code; a fake `rclpy` for tests.
@@ -47,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Generated `package.xml` files used the maintainer address `nos@local`, which package.xml validation
+  rejects (an `ament_cmake` build fails on it); the default is now `nos@example.com`.
 - Binary, member-access, index, call and unary expressions collapsed to their first operand.
 - `list<T>` types and interface declarations crashed the AST builder.
 - Launch files: `include` with args was a SyntaxError, declared arguments were never added to

@@ -132,7 +132,7 @@ tests/                # Test suite
 ## File Extensions
 
 - `.node` - NOS source files: packages, imports, node definitions and launch declarations
-- `.interface` - Message/service/action interface definitions (parsed, but not yet compiled: see the compiler diagnostics)
+- `.interface` - Message/service/action interface definitions (the same language; `.node` works too)
 
 The legacy `.nos` extension is no longer accepted; rename such files to `.node`.
 
@@ -202,6 +202,38 @@ node MyNode {
     }
 }
 ```
+
+### 5. Messages, Services and Actions
+
+A package that declares interfaces compiles to an `ament_cmake` interface package
+(`msg/`, `srv/` and `action/` files built by `rosidl`). Nodes live in another package that
+lists it in `depends:`.
+
+```node
+package robot_interfaces depends: ["geometry_msgs"]
+
+message Pose2D @id(1) {
+    x: float
+    y: float
+    theta: float = 0.0
+}
+
+service SetGoal @id(2) {
+    request { target: Pose2D }
+    response { accepted: bool }
+}
+
+action Drive @id(3) {
+    goal { target: Pose2D }
+    feedback { remaining: float }
+    result { reached: bool }
+}
+```
+
+`int` is `int64`, `float`/`double` are `float64`, `duration`/`time` are
+`builtin_interfaces/Duration`/`Time`, `list<T>` is `T[]` and `pkg::Type` is `pkg/Type`.
+Defaults are allowed on `bool`, numeric and `string` fields (and lists of them). The `@id`
+is not part of the ROS interface. See [examples/robot_interfaces.node](examples/robot_interfaces.node).
 
 ## Compilation Pipeline
 
@@ -293,6 +325,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed contribution guidelines.
 - [x] Runtime library
 - [x] Security validation of embedded Python (a guard rail, not a sandbox: see [docs/security.md](docs/security.md))
 - [x] Callback syntax & custom events (Issue #6)
+- [x] Message/service/action interface packages (Issue #14)
 
 ### Phase 2: Extended Features (Planned)
 
