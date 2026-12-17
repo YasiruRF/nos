@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Packages shared by several inputs are compiled together; `package.xml`/`setup.py` use the
   `version` and `depends:` of the source.
 - `nos --install-vscode`; `docs/security.md` (threat model of embedded Python).
+- Launch: `@ros_package("pkg")` and `@executable("exe")` on a node, `@ros_package` and
+  `@plugin("pkg::Class")` on a component start a node or component from another package.
 
 ### Changed
 
@@ -58,13 +60,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `duration` parameters are declared as float seconds (rclpy rejects a `Duration` value);
   the property still returns a `Duration`.
 - Lifecycle publishers are destroyed with `destroy_lifecycle_publisher`.
-- Composite `@when(...)` conditions are evaluated at launch time (`PythonExpression`);
-  `@when(!x)` becomes `UnlessCondition`.
+- Composite `@when(...)` conditions are evaluated at launch time by a launch `Condition`
+  that compares typed argument values (argument text is never evaluated as code, and
+  arithmetic works); `@when(!x)` becomes `UnlessCondition`.
+- Lifecycle managers name managed nodes with their group namespace and set
+  `bond_timeout: 0.0` (NOS lifecycle nodes create no bond, so Nav2 aborted the bringup).
+- `include Other` refers to the generated `other_launch.py`.
+- `duration` literals use `Duration(nanoseconds=...)` (rclpy has no `milliseconds=`).
 - String literals decode escape sequences (`"a\"b"` is `a"b`).
 - Keyword-named callback parameters are escaped; service/action-typed callback parameters
-  import from `.srv`/`.action`; `{${x}}` inside an f-string works.
+  import from `.srv`/`.action`; `${x}` anywhere inside an f-string replacement field works.
 - The `nos-codeblock` page script failed to parse (Save/Compile did nothing); the server
   disables `SO_REUSEADDR` so the port fallback works on Windows; `nos-codeblock --help`.
+  Its timer block registers a timer, and custom callbacks get their `()`.
 
 ### Security
 

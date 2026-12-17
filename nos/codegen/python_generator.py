@@ -819,6 +819,7 @@ class PythonGenerator(CodeGenerator):
                 quote = body[i : i + 3] if body[i : i + 3] in ('"""', "'''") else ch
                 j = i + len(quote)
                 chunk = [quote]
+                depth = 0  # f-string replacement-field nesting: f"{1 + ${x}}" is inside one
                 while j < n and not body.startswith(quote, j):
                     if body[j] == "\\" and j + 1 < n:
                         chunk.append(body[j : j + 2])
@@ -826,16 +827,18 @@ class PythonGenerator(CodeGenerator):
                         continue
                     match = self._INTERPOLATION.match(body, j)
                     if match and is_f:
-                        # f"{${x}}" / f"{${x}:.2f}" already open a replacement
-                        # field (an odd run of "{" before it); f"${x}" does not.
-                        k = j
-                        while k > i and body[k - 1] == "{":
-                            k -= 1
-                        inside = (j - k) % 2 == 1
                         field = prop(match.group(1))
-                        chunk.append(field if inside else "{" + field + "}")
+                        chunk.append(field if depth else "{" + field + "}")
                         j = match.end()
                         continue
+                    if is_f and depth == 0 and body[j] in "{}" and body.startswith(body[j] * 2, j):
+                        chunk.append(body[j : j + 2])  # escaped literal brace
+                        j += 2
+                        continue
+                    if is_f and body[j] == "{":
+                        depth += 1
+                    elif is_f and body[j] == "}" and depth:
+                        depth -= 1
                     chunk.append(body[j])
                     j += 1
                 chunk.append(body[j : j + len(quote)])

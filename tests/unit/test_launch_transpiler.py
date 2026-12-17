@@ -130,16 +130,21 @@ class _Stub:
         self.kwargs = kwargs
 
 
+class _LaunchConfiguration(_Stub):
+    def perform(self, context):
+        return context[self.args[0]]
+
+
 def _run_launch_with_stubs(code: str):
     """Execute a generated launch file against stand-ins for the launch packages."""
     import sys
     import types
 
     names = {
-        "launch": ["LaunchDescription"],
+        "launch": ["LaunchDescription", "Condition"],
         "launch.actions": ["DeclareLaunchArgument", "GroupAction", "IncludeLaunchDescription"],
         "launch.conditions": ["IfCondition", "UnlessCondition"],
-        "launch.substitutions": ["LaunchConfiguration", "PythonExpression"],
+        "launch.substitutions": ["LaunchConfiguration"],
         "launch.launch_description_sources": ["PythonLaunchDescriptionSource"],
         "launch_ros.actions": ["Node", "ComposableNodeContainer", "PushRosNamespace"],
         "launch_ros.descriptions": ["ComposableNode"],
@@ -150,7 +155,8 @@ def _run_launch_with_stubs(code: str):
         for module, classes in names.items():
             mod = types.ModuleType(module)
             for cls in classes:
-                setattr(mod, cls, type(cls, (_Stub,), {}))
+                base = _LaunchConfiguration if cls == "LaunchConfiguration" else _Stub
+                setattr(mod, cls, type(cls, (base,), {}))
             sys.modules[module] = mod
         namespace: dict = {}
         exec(compile(code, "launch.py", "exec"), namespace)
@@ -165,17 +171,10 @@ def _run_launch_with_stubs(code: str):
 
 def _condition_result(condition, values):
     """Resolve a condition the way launch would, for the given argument values."""
+    if type(condition).__name__ == "Condition":
+        return condition.kwargs["predicate"](values)
     inner = condition.args[0]
-    if type(inner).__name__ == "LaunchConfiguration":
-        text = values[inner.args[0]]
-    elif type(inner).__name__ == "PythonExpression":
-        text = repr(
-            eval(  # noqa: S307 - evaluating the generated expression is the point
-                "".join(values[p.args[0]] if type(p).__name__ == "LaunchConfiguration" else p for p in inner.args[0])
-            )
-        ).lower()
-    else:
-        text = inner
+    text = values[inner.args[0]] if type(inner).__name__ == "LaunchConfiguration" else inner
     result = text.lower() in ("true", "1")
     return not result if type(condition).__name__ == "UnlessCondition" else result
 
@@ -195,6 +194,7 @@ launch L {
     d: Cam { } @when(speed > 2.5)
     e: Cam { } @when(use_sim && mode != "sim")
     f: Cam { } @when(!(mode == "sim") || speed <= 1)
+    g: Cam { } @when(speed * 2 + 1 > 4)
   }
 }
 """
@@ -211,16 +211,84 @@ class TestLaunchConditions:
         code = compile_launch(CONDITIONS)
         assert "IfCondition(use_sim)" in code
         assert "UnlessCondition(use_sim)" in code
-        assert "PythonExpression([" in code
+        assert "Condition(predicate=lambda context: " in code
+        assert "PythonExpression" not in code
 
     def test_defaults(self):
         got = self._conditions({"use_sim": "false", "mode": "real", "speed": "1.0"})
-        assert got == {"a": False, "b": True, "c": False, "d": False, "e": False, "f": True}
+        assert got == {"a": False, "b": True, "c": False, "d": False, "e": False, "f": True, "g": False}
 
     def test_overrides(self):
         got = self._conditions({"use_sim": "True", "mode": "sim", "speed": "3"})
-        assert got == {"a": True, "b": False, "c": True, "d": True, "e": False, "f": False}
+        assert got == {"a": True, "b": False, "c": True, "d": True, "e": False, "f": False, "g": True}
 
     def test_mixed(self):
         got = self._conditions({"use_sim": "true", "mode": "real", "speed": "0.5"})
-        assert got == {"a": True, "b": False, "c": False, "d": False, "e": True, "f": True}
+        assert got == {"a": True, "b": False, "c": False, "d": False, "e": True, "f": True, "g": False}
+
+    def test_argument_text_is_never_evaluated_as_code(self):
+        """A quote or backslash in an argument is data, not expression source."""
+        got = self._conditions({"use_sim": "false", "mode": "O'Reilly\\", "speed": "1"})
+        assert got["c"] is False and got["f"] is True
+
+
+class TestLifecycleManagerNames:
+    SRC = """package a
+node Cam { lifecycle: managed }
+launch L {
+  group sensors @namespace("sensors") {
+    camera: Cam { }
+  }
+  group fixed @namespace("/robot/arm") {
+    gripper: Cam { }
+  }
+  lifecycle manager m {
+    manages: [camera, gripper]
+  }
+}
+"""
+
+    def _parameters(self):
+        description = _run_launch_with_stubs(compile_launch(self.SRC))
+        (manager,) = [a for a in description.args[0] if a.kwargs.get("name") == "m"]
+        return manager.kwargs["parameters"][0]
+
+    def test_managed_nodes_are_named_with_their_group_namespace(self):
+        assert self._parameters()["node_names"] == ["sensors/camera", "/robot/arm/gripper"]
+
+    def test_manager_does_not_wait_for_bonds(self):
+        """NOS lifecycle nodes create no bond, so Nav2 would abort the bringup."""
+        assert self._parameters()["bond_timeout"] == 0.0
+
+
+class TestExternalLaunchTargets:
+    SRC = """package a
+launch L {
+  group g @namespace("g") {
+    rect: Rectifier { } @ros_package("image_proc") @executable("rectify_node")
+  }
+  container c @container("vision") {
+    resize: ResizeNode @load_component @ros_package("image_proc") @plugin("image_proc::ResizeNode")
+  }
+}
+"""
+
+    def test_node_and_component_from_another_package(self):
+        code = compile_launch(self.SRC)
+        assert "package='image_proc',\n            executable='rectify_node'" in code
+        assert "package='image_proc',\n                plugin='image_proc::ResizeNode'" in code
+
+    def test_unknown_or_misplaced_instance_constraints_are_reported(self):
+        from nos.compiler.pipeline import CompilerPipeline
+
+        src = self.SRC.replace('@executable("rectify_node")', '@plugin("x") @bogus')
+        result = CompilerPipeline().compile_string(src, "t.node")
+        assert any("@plugin cannot be applied" in e for e in result.errors), result.errors
+        assert any("@bogus" in w for w in result.warnings), result.warnings
+
+
+def test_include_of_a_launch_declaration_uses_its_generated_file():
+    result = CompilerPipeline().compile_string("package a\nlaunch Chat { }\nlaunch Up { include Chat { } }\n", "t.node")
+    assert result.success, result.errors
+    code = result.files["up_launch.py"]
+    assert "'/launch/', \"chat_launch.py\"" in code

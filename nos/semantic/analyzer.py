@@ -759,6 +759,25 @@ class ReferenceResolver(ASTVisitor):
                 "E015",
             )
 
+    def visit_NodeInstance(self, node: nodes.NodeInstance) -> None:
+        self._check_constraints(node.constraints, constraint_registry.INSTANCE)
+        self._check_string_constraints(node.constraints)
+        for constraint in node.constraints:  # includes @when, whose argument is the condition
+            self.visit(constraint)
+
+    def visit_ComponentInstance(self, node: nodes.ComponentInstance) -> None:
+        self._check_constraints(node.constraints, constraint_registry.COMPONENT)
+        self._check_string_constraints(node.constraints)
+        for constraint in node.constraints:
+            self.visit(constraint)
+
+    def _check_string_constraints(self, constraints: List[nodes.Constraint]) -> None:
+        for c in constraints:
+            if c.name in ("ros_package", "executable", "plugin") and len(c.arguments) == 1:
+                arg = c.arguments[0]
+                if not (isinstance(arg, nodes.LiteralExpression) and arg.literal_type == "string"):
+                    self.analyzer._add_error(f"@{c.name} takes a string literal", c.location, "E012")
+
     def visit_ParameterDecl(self, node: nodes.ParameterDecl) -> None:
         self._check_constraints(node.constraints, constraint_registry.PARAMETER)
         self._check_default(node)

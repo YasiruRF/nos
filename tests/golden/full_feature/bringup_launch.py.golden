@@ -81,7 +81,7 @@ def generate_launch_description():
         package='nav2_lifecycle_manager',
         executable='lifecycle_manager',
         name='manager',
-        parameters=[{'node_names': ['planner', 'other'], 'autostart': True}]
+        parameters=[{'node_names': ['base/planner', 'base/other'], 'autostart': True, 'bond_timeout': 0.0}]
     )
     actions.append(lifecycle_manager)
 

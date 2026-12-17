@@ -102,6 +102,11 @@ class FakeNode:
     def create_client(self, *a, **k):
         return self._create("client", *a, **k)
 
+    def create_timer(self, timer_period_sec, callback, *a, **k):
+        # like rclpy: the period must convert to float seconds (a Duration does not)
+        float(timer_period_sec)
+        return self._create("timer", timer_period_sec, callback, *a, **k)
+
     def _destroy(self, kind, entity):
         self.destroyed.append((kind, entity))
         return True
@@ -179,11 +184,10 @@ class QoSProfile:
 
 
 class Duration:
-    def __init__(self, seconds=0, nanoseconds=0, milliseconds=0, microseconds=0):
-        self.seconds = seconds
-        self.nanoseconds = nanoseconds
-        self.milliseconds = milliseconds
-        self.microseconds = microseconds
+    """Like rclpy.duration.Duration: ``nanoseconds`` is the whole length; no float()."""
+
+    def __init__(self, seconds=0, nanoseconds=0):
+        self.nanoseconds = int(seconds * 1e9) + int(nanoseconds)
 
 
 class Executor:

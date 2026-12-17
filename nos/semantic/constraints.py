@@ -62,6 +62,9 @@ CONSTRAINTS: Dict[str, ConstraintSpec] = {
         _spec("delay", {TRANSITION}, 0, 1),
         _spec("namespace", ANY_TARGET, 0, 1),
         _spec("load_component", ANY_TARGET, 0, 0),
+        _spec("ros_package", {INSTANCE, COMPONENT}, 1, 1),
+        _spec("executable", {INSTANCE}, 1, 1),
+        _spec("plugin", {COMPONENT}, 1, 1),
     ]
 }
 

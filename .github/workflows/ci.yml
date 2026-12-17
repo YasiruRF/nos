@@ -91,6 +91,11 @@ jobs:
           python3 -c "import demo_pub.talker_node as m; print('imported', m.TalkerBase)"
           colcon --help >/dev/null 2>&1 || apt-get install -y python3-colcon-common-extensions
           cd /tmp/out/ros2_ws && colcon build --packages-select demo_pub
+      - name: Evaluate generated launch conditions with the real launch package
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          python3 tests/ros/check_launch_conditions.py
 
   package:
     timeout-minutes: 20

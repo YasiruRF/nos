@@ -53,9 +53,9 @@ class TestCreateQosProfile:
         assert q.durability is fake_rclpy.DurabilityPolicy.TRANSIENT_LOCAL
         assert q.history is fake_rclpy.HistoryPolicy.KEEP_ALL
         assert q.depth == 3
-        assert q.lifespan.seconds == 1.5 and q.deadline.seconds == 2.0
+        assert q.lifespan.nanoseconds == 1_500_000_000 and q.deadline.nanoseconds == 2_000_000_000
         assert q.liveliness is fake_rclpy.LivelinessPolicy.MANUAL_BY_TOPIC
-        assert q.liveliness_lease_duration.seconds == 4.0
+        assert q.liveliness_lease_duration.nanoseconds == 4_000_000_000
 
     @pytest.mark.parametrize(
         "kwargs",

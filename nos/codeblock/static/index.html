@@ -865,33 +865,52 @@
 `;
             }
 
-            // Callbacks
-            cbs.forEach(cb => {
-                if (cb.type === 'timer') {
-                    const name = cb.fields.find(f => f.name === 'callback_name').value;
-                    const period = cb.fields.find(f => f.name === 'period').value;
-                    out += `    # Timer running every ${period}s
-`;
-                    // Handled as comment in structural block, logic added in code callbacks
-                } else if (cb.type === 'callback') {
-                    const event = cb.fields.find(f => f.name === 'event').value;
-                    const body = cb.fields.find(f => f.name === 'body').value;
-                    const lines = body.split('\n').map(l => `        ${l}`).join('\n');
-                    
-                    if (event === 'on_init' || event === 'on_shutdown') {
-                        out += `    ${event} -> {
-${lines}
-    }
-
-`;
-                    } else {
-                        out += `    on ${event} -> {
-${lines}
-    }
-
-`;
-                    }
+            // Callbacks.  A timer block registers its timer in on_init (merged
+            // with an on_init block if there is one) and gets a callback stub
+            // unless a callback block already defines it.
+            const callbackName = event => {
+                let name = event.trim().replace(/^on\s+/, '');
+                return name.includes('(') ? name : `${name}()`;
+            };
+            const bareName = event => callbackName(event).split('(')[0];
+            const userCbs = cbs.filter(cb => cb.type === 'callback').map(cb => ({
+                event: cb.fields.find(f => f.name === 'event').value.trim(),
+                body: cb.fields.find(f => f.name === 'body').value,
+            }));
+            const timerLines = [];
+            cbs.filter(cb => cb.type === 'timer').forEach(cb => {
+                const name = cb.fields.find(f => f.name === 'callback_name').value.trim() || 'timer_callback';
+                const period = Number(cb.fields.find(f => f.name === 'period').value);
+                const seconds = Number.isFinite(period) && period > 0 ? period : 1.0;
+                timerLines.push(`self.create_timer(${seconds}, self.${bareName(name)})`);
+                if (!userCbs.some(c => bareName(c.event) === bareName(name))) {
+                    userCbs.push({ event: name, body: 'pass' });
                 }
+            });
+            if (timerLines.length > 0) {
+                const init = userCbs.find(c => c.event === 'on_init');
+                if (init) {
+                    init.body = timerLines.join('\n') + '\n' + init.body;
+                } else {
+                    userCbs.unshift({ event: 'on_init', body: timerLines.join('\n') });
+                }
+            }
+
+            userCbs.forEach(cb => {
+                const lines = cb.body.split('\n').map(l => `        ${l}`).join('\n');
+                let header;
+                if (cb.event === 'on_init' || cb.event === 'on_shutdown') {
+                    header = cb.event;
+                } else if (bareName(cb.event) === 'on_parameter_change') {
+                    header = callbackName(cb.event);
+                } else {
+                    header = `on ${callbackName(cb.event)}`;
+                }
+                out += `    ${header} -> {
+${lines}
+    }
+
+`;
             });
 
             out += `}

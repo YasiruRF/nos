@@ -369,6 +369,10 @@ class NodeInstance(ASTNode):
     parameters: Dict[str, Expression] = field(default_factory=dict)
     remaps: Dict[str, str] = field(default_factory=dict)
     condition: Optional[Expression] = None
+    # @ros_package / @executable: a node from another package (default: this package)
+    package: Optional[str] = None
+    executable: Optional[str] = None
+    constraints: List["Constraint"] = field(default_factory=list)
 
 
 @dataclass
@@ -387,6 +391,10 @@ class ComponentInstance(ASTNode):
     name: str
     component_type: str
     parameters: Dict[str, Expression] = field(default_factory=dict)
+    # @ros_package / @plugin: a component from another package (default: this package)
+    package: Optional[str] = None
+    plugin: Optional[str] = None
+    constraints: List["Constraint"] = field(default_factory=list)
 
 
 @dataclass

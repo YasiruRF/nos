@@ -53,8 +53,10 @@ class TalkerBase(NOSNode):
         """User initialization callback."""
         try:
             self._count = 0
-            self.create_timer(self.period, self.tick)
-            self.get_logger().info(f"Talker ready, period={self.period}s")
+            # a duration parameter is an rclpy Duration; create_timer takes seconds
+            seconds = self.period.nanoseconds / 1e9
+            self.create_timer(seconds, self.tick)
+            self.get_logger().info(f"Talker ready, period={seconds}s")
         except Exception as e:
             self.get_logger().error(f"Error in on_init callback: {e}")
             raise  # Re-raise to allow upstream handling

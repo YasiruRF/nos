@@ -17,6 +17,7 @@ from nos.codeblock.main import (
     make_server,
     safe_filename,
 )
+from nos.compiler.pipeline import CompilerPipeline
 
 PROGRAM = 'package demo\nnode Talker { publications { p: std_msgs::String @topic("/p") } }\n'
 
@@ -240,3 +241,56 @@ class TestMain:
             main(["--help"])
         assert exc.value.code == 0
         assert "--no-browser" in capsys.readouterr().out
+
+
+def _editor_node_source(cbs) -> str:
+    """Run the editor's generateNodeDSL in node for the given callback blocks."""
+    page = Path(__file__).resolve().parents[2] / "nos" / "codeblock" / "static" / "index.html"
+    text = page.read_text(encoding="utf-8")
+    start = text.index("function generateNodeDSL(")
+    end = text.index("function copyCodeToClipboard(")
+    script = text[start:end] + f"\nprocess.stdout.write(generateNodeDSL('Demo', [], [], [], [], {json.dumps(cbs)}));\n"
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def _block(kind, **fields):
+    return {"type": kind, "fields": [{"name": k, "value": v} for k, v in fields.items()]}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+class TestEditorCodeGeneration:
+    def compile(self, cbs):
+        source = "package demo\n" + _editor_node_source(cbs)
+        result = CompilerPipeline().compile_string(source, "demo.node")
+        assert result.success, (result.errors, source)
+        return source, result.files["demo_node.py"]
+
+    def test_timer_is_registered_with_its_callback(self):
+        source, code = self.compile([_block("timer", callback_name="tick", period="0.5")])
+        assert "self.create_timer(0.5, self.tick)" in code
+        assert "def tick(self" in code
+
+    def test_timer_merges_into_an_existing_on_init(self):
+        source, code = self.compile(
+            [
+                _block("callback", event="on_init", body='self.get_logger().info("hi")'),
+                _block("timer", callback_name="tick", period="2"),
+                _block("callback", event="tick", body="self.count = 1"),
+            ]
+        )
+        assert source.count("on_init") == 1
+        assert "self.create_timer(2, self.tick)" in code and 'info("hi")' in code
+        assert "self.count = 1" in code
+
+    def test_custom_callbacks_get_a_parameter_list(self):
+        source, _ = self.compile(
+            [
+                _block("callback", event="timer_callback", body="pass"),
+                _block("callback", event="on_reading_received(msg: std_msgs::String)", body="pass"),
+                _block("callback", event="on_shutdown", body="pass"),
+            ]
+        )
+        assert "on timer_callback() -> {" in source
+        assert "on on_reading_received(msg: std_msgs::String) -> {" in source

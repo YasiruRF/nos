@@ -59,7 +59,10 @@ class TestExpressions:
         assert default_of('"tab\\there"', "string") == '"tab\\there"'
         assert default_of("[1, 2]", "list<int>") == "[1, 2]"
         assert default_of("30.5s", "duration") == "Duration(seconds=30.5)"
-        assert default_of("100ms", "duration") == "Duration(milliseconds=100)"
+        # rclpy's Duration takes only seconds= and nanoseconds=
+        assert default_of("100ms", "duration") == "Duration(nanoseconds=100000000)"
+        assert default_of("2.5us", "duration") == "Duration(nanoseconds=2500)"
+        assert default_of("7ns", "duration") == "Duration(nanoseconds=7)"
 
 
 @pytest.fixture(scope="module")
@@ -105,6 +108,22 @@ class TestFullFeatureProgram:
         assert gen._interpolate_nos_parameters('f"a={${rate}:.2f}"') == 'f"a={self.rate:.2f}"'
         assert gen._interpolate_nos_parameters('f"a={{${rate}}}"') == 'f"a={{{self.rate}}}"'
         assert gen._interpolate_nos_parameters('f"a={${class}}"') == 'f"a={self.class_}"'
+        assert gen._interpolate_nos_parameters('f"{1 + ${rate}}"') == 'f"{1 + self.rate}"'
+        assert gen._interpolate_nos_parameters('f"{3.14159:.{${digits}}f}"') == 'f"{3.14159:.{self.digits}f}"'
+        assert gen._interpolate_nos_parameters('f"{{}} ${rate}"') == 'f"{{}} {self.rate}"'
+
+    def test_interpolated_f_strings_evaluate(self):
+        gen = PythonGenerator()
+        self_ = type("Node", (), {"rate": 2, "digits": 1})()
+        cases = {
+            'f"{1 + ${rate}}"': "3",
+            'f"r=${rate}"': "r=2",
+            'f"{{${rate}}}"': "{2}",
+            'f"{3.14159:.{${digits}}f}"': "3.1",
+        }
+        for source, expected in cases.items():
+            code = gen._interpolate_nos_parameters(source)
+            assert eval(code, {"self": self_}) == expected, (source, code)  # noqa: S307
 
     def test_service_typed_callback_parameter_imports_the_service(self):
         src = (
@@ -136,7 +155,7 @@ class TestFullFeatureProgram:
         assert "condition=IfCondition(use_sim)" in launch
         assert "name='manager'" in launch
         assert "IdentifierContext" not in launch
-        assert "'node_names': ['planner', 'other']" in launch
+        assert "'node_names': ['base/planner', 'base/other']" in launch
         assert "speed = LaunchConfiguration('speed')" in launch
         assert "label = LaunchConfiguration" not in launch  # unused argument handles are not emitted
 

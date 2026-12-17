@@ -19,8 +19,8 @@ def generate_launch_description():
             parameters=[{'fps': 15.0}]
         ),
         Node(
-            package='nos_examples_lifecycle',
-            executable='rectifier_node',
+            package='image_proc',
+            executable='rectify_node',
             name='rectifier'
         ),
     ])
@@ -33,8 +33,8 @@ def generate_launch_description():
         executable='component_container',
         composable_node_descriptions=[
             ComposableNode(
-                package='nos_examples_lifecycle',
-                plugin='ResizeNode',
+                package='image_proc',
+                plugin='image_proc::ResizeNode',
                 name='resize'
             )
         ]
@@ -45,7 +45,7 @@ def generate_launch_description():
         package='nav2_lifecycle_manager',
         executable='lifecycle_manager',
         name='perception_lifecycle',
-        parameters=[{'node_names': ['camera'], 'autostart': True}]
+        parameters=[{'node_names': ['sensors/camera'], 'autostart': True, 'bond_timeout': 0.0}]
     )
     actions.append(lifecycle_manager)
 

@@ -93,6 +93,7 @@ class LaunchTranspiler(CodeGenerator):
         """Generate import statements for the names the launch file body uses."""
         candidates = [
             ("launch", "LaunchDescription"),
+            ("launch", "Condition"),
             ("launch.actions", "DeclareLaunchArgument"),
             ("launch.actions", "GroupAction"),
             ("launch.actions", "IncludeLaunchDescription"),
@@ -160,7 +161,7 @@ class LaunchTranspiler(CodeGenerator):
             lines.append("")
 
         if launch.lifecycle_manager:
-            lines.append(f"    {self._generate_lifecycle_manager(launch.lifecycle_manager)}")
+            lines.append(f"    {self._generate_lifecycle_manager(launch.lifecycle_manager, launch)}")
             lines.append("    actions.append(lifecycle_manager)")
             lines.append("")
 
@@ -214,9 +215,11 @@ class LaunchTranspiler(CodeGenerator):
 
     def _generate_node_launch(self, node: nodes.NodeInstance) -> str:
         """Generate Node action for launch."""
+        package = node.package or self._package_for(node.node_type)
+        executable = node.executable or node_module_name(node.node_type)
         args = [
-            f"package='{self._package_for(node.node_type)}'",
-            f"executable='{node_module_name(node.node_type)}'",
+            f"package={package!r}",
+            f"executable={executable!r}",
             f"name='{node.name}'",
         ]
 
@@ -239,12 +242,14 @@ class LaunchTranspiler(CodeGenerator):
     #
     # Launch arguments are LaunchConfiguration substitutions while
     # generate_launch_description() runs, so a composite condition such as
-    # ``mode == "sim"`` must not be evaluated as ordinary Python there.  It is
-    # lowered to a PythonExpression whose parts interleave literal text with
-    # the substitutions; launch resolves them and evaluates the result.
+    # ``mode == "sim"`` cannot be evaluated there.  It becomes a launch
+    # ``Condition`` whose predicate resolves each argument when the action is
+    # executed and compares typed Python values, so argument text is never
+    # pasted into expression source (as PythonExpression would do).
     # ------------------------------------------------------------------
 
     _COMPARISONS = {"==", "!=", "<", ">", "<=", ">="}
+    _ARITHMETIC = {"+", "-", "*", "/", "%"}
     _NUMERIC_KINDS = {"int", "float", "double"}
 
     def _launch_condition(self, expr: nodes.Expression) -> str:
@@ -259,19 +264,7 @@ class LaunchTranspiler(CodeGenerator):
             return f"UnlessCondition({self._escape_identifier(expr.operand.name)})"
         if isinstance(expr, nodes.LiteralExpression) and expr.literal_type == "bool":
             return f"IfCondition({json.dumps('true' if expr.value else 'false')})"
-        parts = self._merge_parts(self._condition_bool(expr))
-        rendered = ", ".join(repr(text) if kind == "text" else text for kind, text in parts)
-        return f"IfCondition(PythonExpression([{rendered}]))"
-
-    @staticmethod
-    def _merge_parts(parts: List[tuple]) -> List[tuple]:
-        merged: List[tuple] = []
-        for kind, text in parts:
-            if kind == "text" and merged and merged[-1][0] == "text":
-                merged[-1] = ("text", merged[-1][1] + text)
-            else:
-                merged.append((kind, text))
-        return merged
+        return f"Condition(predicate=lambda context: {self._condition_bool(expr)})"
 
     def _launch_arg_kind(self, name: str) -> Optional[str]:
         arg = self._launch_args.get(name)
@@ -281,57 +274,58 @@ class LaunchTranspiler(CodeGenerator):
             return arg.type.kind.value
         return "string"
 
-    def _condition_bool(self, expr: nodes.Expression) -> List[tuple]:
-        """Parts of a Python expression that evaluates to a bool at launch time."""
+    def _condition_bool(self, expr: nodes.Expression) -> str:
+        """Python source, evaluated with ``context`` at launch time, that is a bool."""
         if isinstance(expr, nodes.UnaryExpression) and expr.operator == "!":
-            return [("text", "(not ")] + self._condition_bool(expr.operand) + [("text", ")")]
+            return f"(not {self._condition_bool(expr.operand)})"
         if isinstance(expr, nodes.BinaryExpression) and expr.operator in ("&&", "||"):
-            op = " and " if expr.operator == "&&" else " or "
-            return (
-                [("text", "(")]
-                + self._condition_bool(expr.left)
-                + [("text", op)]
-                + self._condition_bool(expr.right)
-                + [("text", ")")]
-            )
+            op = "and" if expr.operator == "&&" else "or"
+            return f"({self._condition_bool(expr.left)} {op} {self._condition_bool(expr.right)})"
         if isinstance(expr, nodes.BinaryExpression) and expr.operator in self._COMPARISONS:
             numeric = self._is_numeric(expr.left) or self._is_numeric(expr.right)
-            return (
-                [("text", "(")]
-                + self._condition_value(expr.left, numeric)
-                + [("text", f" {expr.operator} ")]
-                + self._condition_value(expr.right, numeric)
-                + [("text", ")")]
-            )
+            left = self._condition_value(expr.left, numeric)
+            right = self._condition_value(expr.right, numeric)
+            return f"({left} {expr.operator} {right})"
         if isinstance(expr, nodes.IdentifierExpression) and expr.name in self._launch_args:
             return self._condition_value(expr, False, as_bool=True)
         if isinstance(expr, nodes.LiteralExpression) and expr.literal_type == "bool":
-            return [("text", "True" if expr.value else "False")]
-        return [("text", "bool(")] + self._condition_value(expr, False) + [("text", ")")]
+            return "True" if expr.value else "False"
+        return f"bool({self._condition_value(expr, self._is_numeric(expr))})"
 
     def _is_numeric(self, expr: nodes.Expression) -> bool:
         if isinstance(expr, nodes.LiteralExpression):
             return expr.literal_type in ("int", "float")
         if isinstance(expr, nodes.IdentifierExpression):
             return self._launch_arg_kind(expr.name) in self._NUMERIC_KINDS
+        if isinstance(expr, nodes.BinaryExpression) and expr.operator in self._ARITHMETIC:
+            return self._is_numeric(expr.left) or self._is_numeric(expr.right)
         return False
 
-    def _condition_value(self, expr: nodes.Expression, numeric: bool, as_bool: bool = False) -> List[tuple]:
-        """Parts of a Python value; launch arguments arrive as strings."""
+    def _condition_value(self, expr: nodes.Expression, numeric: bool, as_bool: bool = False) -> str:
+        """Python source for a value; launch arguments are resolved from ``context``."""
         if isinstance(expr, nodes.IdentifierExpression) and expr.name in self._launch_args:
-            sub = ("sub", self._escape_identifier(expr.name))
+            text = f"{self._escape_identifier(expr.name)}.perform(context)"
             if as_bool or self._launch_arg_kind(expr.name) == "bool":
-                return [("text", "('")] + [sub] + [("text", "'.lower() in ('true', '1'))")]
+                return f"({text}.lower() in ('true', '1'))"
             if numeric:
-                return [("text", "float('")] + [sub] + [("text", "')")]
-            return [("text", "'")] + [sub] + [("text", "'")]
+                return f"float({text})"
+            return text
+        if isinstance(expr, nodes.BinaryExpression) and expr.operator in self._ARITHMETIC:
+            arithmetic = numeric or self._is_numeric(expr)
+            left = self._condition_value(expr.left, arithmetic)
+            right = self._condition_value(expr.right, arithmetic)
+            return f"({left} {expr.operator} {right})"
         if isinstance(expr, nodes.LiteralExpression):
             if expr.literal_type == "bool":
-                return [("text", "True" if expr.value else "False")]
+                return "True" if expr.value else "False"
             if expr.literal_type == "string":
-                return [("text", repr(expr.value))]
-            return [("text", str(expr.value))]
-        return [("text", self._expression_to_python(expr))]
+                return repr(expr.value)
+            return repr(expr.value)
+        if isinstance(expr, nodes.UnaryExpression) and expr.operator == "!":
+            return self._condition_bool(expr)
+        if isinstance(expr, nodes.BinaryExpression) and expr.operator in self._COMPARISONS | {"&&", "||"}:
+            return self._condition_bool(expr)
+        return self._expression_to_python(expr)
 
     def _generate_container_action(self, container: nodes.ContainerDecl) -> str:
         """Generate ComposableNodeContainer action."""
@@ -339,10 +333,12 @@ class LaunchTranspiler(CodeGenerator):
 
         components = []
         for comp in container.components:
+            package = comp.package or self._package_for(comp.component_type)
+            plugin = comp.plugin or comp.component_type
             components.append(
                 f"ComposableNode(\n"
-                f"                package='{self._package_for(comp.component_type)}',\n"
-                f"                plugin='{comp.component_type}',\n"
+                f"                package={package!r},\n"
+                f"                plugin={plugin!r},\n"
                 f"                name='{comp.name}'\n"
                 f"            )"
             )
@@ -384,13 +380,35 @@ class LaunchTranspiler(CodeGenerator):
         lines.append("    )")
         return "\n".join(lines)
 
-    def _generate_lifecycle_manager(self, manager: nodes.LifecycleManagerDecl) -> str:
-        """Generate a lifecycle manager (nav2's lifecycle_manager) for the managed nodes."""
-        managed = ", ".join(f"'{n}'" for n in manager.managed_nodes)
+    def _generate_lifecycle_manager(
+        self, manager: nodes.LifecycleManagerDecl, launch: Optional[nodes.LaunchDecl] = None
+    ) -> str:
+        """Generate a lifecycle manager (nav2's lifecycle_manager) for the managed nodes.
+
+        The manager runs at the top of the launch file, so a node started in a
+        ``group`` is named with the group's namespace.  The names stay relative,
+        so they still resolve when the whole launch file is included under a
+        namespace.  NOS lifecycle nodes do not create a bond with the manager,
+        so ``bond_timeout`` is 0 (no bond); without it Nav2 aborts the bringup.
+        """
+        namespaces: Dict[str, str] = {}
+        for group in launch.groups if launch else []:
+            ns = group.namespace
+            if isinstance(ns, nodes.LiteralExpression) and ns.literal_type == "string":
+                for instance in group.nodes:
+                    namespaces[instance.name] = str(ns.value)
+
+        def full_name(name: str) -> str:
+            ns = namespaces.get(name, "")
+            if ns.startswith("/"):  # an absolute namespace stays absolute
+                return f"/{ns.strip('/')}/{name}" if ns.strip("/") else f"/{name}"
+            return f"{ns.strip('/')}/{name}" if ns.strip("/") else name
+
+        managed = ", ".join(repr(full_name(n)) for n in manager.managed_nodes)
 
         return f"""lifecycle_manager = Node(
         package='nav2_lifecycle_manager',
         executable='lifecycle_manager',
         name='{manager.name}',
-        parameters=[{{'node_names': [{managed}], 'autostart': True}}]
+        parameters=[{{'node_names': [{managed}], 'autostart': True, 'bond_timeout': 0.0}}]
     )"""

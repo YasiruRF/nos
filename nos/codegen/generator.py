@@ -79,7 +79,6 @@ class CodeGenerator(ABC):
             return f"{name}_"
         return name
 
-    _DURATION_UNITS = {"s": "seconds", "ms": "milliseconds", "us": "microseconds", "ns": "nanoseconds"}
     _OPERATOR_MAP = {"&&": "and", "||": "or"}
 
     def _expression_to_python(self, expr: Optional[nodes.Expression]) -> str:
@@ -93,8 +92,11 @@ class CodeGenerator(ABC):
             if expr.literal_type == "duration":
                 match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(s|ms|us|ns)", str(expr.value))
                 if match:
-                    unit = self._DURATION_UNITS[match.group(2)]
-                    return f"Duration({unit}={match.group(1)})"
+                    # rclpy's Duration takes only seconds= and nanoseconds=
+                    if match.group(2) == "s":
+                        return f"Duration(seconds={match.group(1)})"
+                    scale = {"ms": 1e6, "us": 1e3, "ns": 1}[match.group(2)]
+                    return f"Duration(nanoseconds={int(round(float(match.group(1)) * scale))})"
             return str(expr.value)
 
         if isinstance(expr, nodes.IdentifierExpression):

@@ -5,7 +5,7 @@ and the strongly-typed AST node hierarchy.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from . import nodes
 
@@ -1109,7 +1109,20 @@ class ASTBuilder:
             parameters=params,
             remaps=remaps,
             condition=condition,
+            package=self._string_constraint(constraints, "ros_package"),
+            executable=self._string_constraint(constraints, "executable"),
+            constraints=constraints,
         )
+
+    @staticmethod
+    def _string_constraint(constraints: List[nodes.Constraint], name: str) -> Optional[str]:
+        """The string argument of ``@name("...")``, if the constraint is present."""
+        for c in constraints:
+            if c.name == name and len(c.arguments) == 1:
+                arg = c.arguments[0]
+                if isinstance(arg, nodes.LiteralExpression) and arg.literal_type == "string":
+                    return str(arg.value)
+        return None
 
     def visit_ContainerDecl(self, ctx) -> nodes.ContainerDecl:
         """Visit container declaration for composable nodes."""
@@ -1166,13 +1179,21 @@ class ASTBuilder:
                                 if val:
                                     params[key] = val
 
+        constraints = [c for c in (self.visit(c_ctx) for c_ctx in ctx.constraint() or []) if c]
+
         return nodes.ComponentInstance(
-            location=self._loc(ctx), name=name, component_type=component_type, parameters=params
+            location=self._loc(ctx),
+            name=name,
+            component_type=component_type,
+            parameters=params,
+            package=self._string_constraint(constraints, "ros_package"),
+            plugin=self._string_constraint(constraints, "plugin"),
+            constraints=constraints,
         )
 
     def visit_IncludeDecl(self, ctx) -> nodes.IncludeDecl:
         """Visit include declaration: include robot_description.launch { ... }"""
-        target = ""
+        target: Union[str, nodes.IdentifierExpression] = ""
         arguments = {}
 
         # Get target (string literal or identifier)
@@ -1181,7 +1202,9 @@ class ASTBuilder:
         elif hasattr(ctx, "identifier") and callable(ctx.identifier):
             id_ctx = ctx.identifier()
             if id_ctx:
-                target = self._get_text(id_ctx)
+                # ``include Other`` names a launch declaration: keep it an identifier so
+                # the transpiler can resolve it to the generated ``other_launch.py``
+                target = nodes.IdentifierExpression(location=self._loc(id_ctx), name=self._get_text(id_ctx))
 
         # Get arguments
         if hasattr(ctx, "includeArgs") and callable(ctx.includeArgs):

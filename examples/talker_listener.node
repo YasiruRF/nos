@@ -17,8 +17,10 @@ node Talker {
 
     on_init -> {
         self._count = 0
-        self.create_timer(${period}, self.tick)
-        self.get_logger().info(f"Talker ready, period={${period}}s")
+        # a duration parameter is an rclpy Duration; create_timer takes seconds
+        seconds = ${period}.nanoseconds / 1e9
+        self.create_timer(seconds, self.tick)
+        self.get_logger().info(f"Talker ready, period={seconds}s")
     }
 
     on tick() -> {

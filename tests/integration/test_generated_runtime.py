@@ -106,3 +106,12 @@ def test_typed_params_node_runs_on_init(load):
     assert node.names == ["a", "b\\c"]
     assert node.limits == {"lo": 0.0, "hi": 2.0}
     assert node.timeout.nanoseconds == 1_500_000_000
+
+
+def test_talker_timer_gets_float_seconds(load):
+    """A duration parameter is a Duration; the example converts it for create_timer."""
+    module, _ = load(str(FIXTURES / "talker_listener.node"), "talker_node.py")
+    node = module.TalkerBase()
+    (timer,) = [e for k, e in node.entities if k == "timer"]
+    assert timer.args[0] == pytest.approx(0.1)
+    assert any("period=0.1s" in m for _, m in node.get_logger().records)
