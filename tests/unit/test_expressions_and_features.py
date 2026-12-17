@@ -99,6 +99,32 @@ class TestFullFeatureProgram:
     def test_interpolation_in_f_string(self, result):
         assert 'f"rate {self.rate} vmax {self.limits_vmax}"' in result.files["planner_node.py"]
 
+    def test_interpolation_inside_an_existing_replacement_field(self):
+        gen = PythonGenerator()
+        assert gen._interpolate_nos_parameters('f"a={${rate}}"') == 'f"a={self.rate}"'
+        assert gen._interpolate_nos_parameters('f"a={${rate}:.2f}"') == 'f"a={self.rate:.2f}"'
+        assert gen._interpolate_nos_parameters('f"a={{${rate}}}"') == 'f"a={{{self.rate}}}"'
+        assert gen._interpolate_nos_parameters('f"a={${class}}"') == 'f"a={self.class_}"'
+
+    def test_service_typed_callback_parameter_imports_the_service(self):
+        src = (
+            'package a\ndepends: ["std_srvs"]\nnode N {\n  services { reset: std_srvs::Trigger @service("reset") }\n'
+            "  on reset_request(req: std_srvs::Trigger, res: std_srvs::Trigger) -> {\n    return res\n  }\n}\n"
+        )
+        compiled = CompilerPipeline().compile_string(src, "t.node")
+        assert compiled.success, compiled.errors
+        code = next(v for k, v in compiled.files.items() if k.endswith("_node.py"))
+        assert "from std_srvs.srv import Trigger" in code
+        assert "std_srvs.msg" not in code
+
+    def test_keyword_callback_parameter_is_escaped(self):
+        src = "package a\nnode N {\n  on plan(def: int) -> {\n    print(def_)\n  }\n}\n"
+        compiled = CompilerPipeline().compile_string(src, "t.node")
+        assert compiled.success, compiled.errors
+        code = next(v for k, v in compiled.files.items() if k.endswith("_node.py"))
+        assert "def plan(self, def_: int):" in code
+        compile(code, "n.py", "exec")
+
     def test_imported_alias_resolved(self, result):
         node = result.files["planner_node.py"]
         assert "from nav2_msgs.action import NavigateToPose" in node

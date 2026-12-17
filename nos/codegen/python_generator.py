@@ -110,9 +110,20 @@ class PythonGenerator(CodeGenerator):
             add(svc.service_type, "srv")
         for act in node.actions:
             add(act.action_type, "action")
+        # A callback parameter typed with one of the node's own service or
+        # action types (``req: std_srvs::Trigger``) is that interface, not a msg.
+        declared = {(package, name): kind for package, kind, name in found}
+
+        def add_param(type_node: Optional[nodes.Type]) -> None:
+            if isinstance(type_node, nodes.ListType):
+                add_param(type_node.element_type)
+            elif isinstance(type_node, nodes.QualifiedType) and type_node.package:
+                kind = type_node.kind or declared.get((type_node.package, type_node.name), "msg")
+                found.append((type_node.package, kind, type_node.name))
+
         for cb in node.callbacks:
             for param in cb.parameters:
-                add(param.type, "msg")
+                add_param(param.type)
         return found
 
     def _compute_type_aliases(self, node: nodes.NodeDecl) -> None:
@@ -688,7 +699,7 @@ class PythonGenerator(CodeGenerator):
             else:
                 method_params = ["self"]
                 for p in cb.parameters:
-                    method_params.append(f"{p.name}: {self._get_python_type(p.type)}")
+                    method_params.append(f"{self._escape_identifier(p.name)}: {self._get_python_type(p.type)}")
 
                 params_str = ", ".join(method_params)
 
@@ -815,7 +826,14 @@ class PythonGenerator(CodeGenerator):
                         continue
                     match = self._INTERPOLATION.match(body, j)
                     if match and is_f:
-                        chunk.append("{" + prop(match.group(1)) + "}")
+                        # f"{${x}}" / f"{${x}:.2f}" already open a replacement
+                        # field (an odd run of "{" before it); f"${x}" does not.
+                        k = j
+                        while k > i and body[k - 1] == "{":
+                            k -= 1
+                        inside = (j - k) % 2 == 1
+                        field = prop(match.group(1))
+                        chunk.append(field if inside else "{" + field + "}")
                         j = match.end()
                         continue
                     chunk.append(body[j])
