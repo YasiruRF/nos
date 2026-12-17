@@ -55,10 +55,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Security errors of all nodes are reported (only the last node's were before).
 - Multi-file packages no longer overwrite each other's `setup.py` entry points.
 - Analyzer: `@reentrant`/`@client` no longer warn; `analyze()` can be called twice.
+- `duration` parameters are declared as float seconds (rclpy rejects a `Duration` value);
+  the property still returns a `Duration`.
+- Lifecycle publishers are destroyed with `destroy_lifecycle_publisher`.
+- Composite `@when(...)` conditions are evaluated at launch time (`PythonExpression`);
+  `@when(!x)` becomes `UnlessCondition`.
+- String literals decode escape sequences (`"a\"b"` is `a"b`).
+- Keyword-named callback parameters are escaped; service/action-typed callback parameters
+  import from `.srv`/`.action`; `{${x}}` inside an f-string works.
+- The `nos-codeblock` page script failed to parse (Save/Compile did nothing); the server
+  disables `SO_REUSEADDR` so the port fallback works on Windows; `nos-codeblock --help`.
 
 ### Security
 
-- Sanitizer hardened (dunder access, `getattr` with computed names, `str.format` traversal,
+- Sanitizer hardened (dunder access, `getattr` with computed names or of blocked module
+  attributes, `str.format` traversal,
   module-attribute allow-list, exact-name import allow-list).
 - `nos-codeblock`: arbitrary file write, CSRF and all-interface binding fixed.
 
