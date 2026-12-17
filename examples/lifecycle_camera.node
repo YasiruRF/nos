@@ -1,0 +1,51 @@
+package nos_examples_lifecycle
+version "0.1.0"
+depends: ["rclpy", "std_msgs"]
+
+# A managed (lifecycle) node and a launch file that starts it under a
+# lifecycle manager.
+
+node Camera {
+    parameters {
+        fps: float = 30.0 @range(1.0, 120.0)
+    }
+
+    subscriptions {
+        trigger: std_msgs::Empty @topic("trigger")
+    }
+
+    publications {
+        frames: std_msgs::String @topic("frames")
+    }
+
+    lifecycle: managed
+
+    on_init -> {
+        self.get_logger().info(f"Camera created at {${fps}} fps")
+    }
+
+    on trigger_received(msg: std_msgs::Empty) -> {
+        frame = String()
+        frame.data = "frame"
+        self.frames.publish(frame)
+    }
+
+    on_shutdown -> {
+        self.get_logger().info("Camera user shutdown hook")
+    }
+}
+
+launch Perception {
+    group sensors @namespace("sensors") {
+        camera: Camera { parameters: { fps: 15.0 } }
+        rectifier: Rectifier { } @ros_package("image_proc") @executable("rectify_node")
+    }
+
+    container vision @container("vision_container") {
+        resize: ResizeNode @load_component @ros_package("image_proc") @plugin("image_proc::ResizeNode")
+    }
+
+    lifecycle manager perception_lifecycle {
+        manages: [camera]
+    }
+}

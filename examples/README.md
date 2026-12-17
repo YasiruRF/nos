@@ -11,6 +11,9 @@ the generated code is compared with the snapshots in `tests/golden/`.
 | `lifecycle.node` | `lifecycle: managed`, `on_shutdown` |
 | `launch.node` | launch arguments, a namespaced group, `include` with and without arguments |
 | `full_feature.node` | nearly every construct: imports, structs, lists, durations, `@reentrant`, `@client`, remaps, `@when`, containers, lifecycle manager |
+| `lifecycle_camera.node` | a managed camera node and the launch file that runs it |
+| `talker_listener.node` | two nodes in one package with two launch files |
+| `typed_params.node` | lists, structs, durations, Python-keyword parameter names, services, actions, `@reentrant` |
 
 ```bash
 nos examples/publisher.node -o generated --no-build

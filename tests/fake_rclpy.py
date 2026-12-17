@@ -21,6 +21,7 @@ INTERFACE_PACKAGES = (
     "rcl_interfaces",
     "x_msgs",
     "y_msgs",
+    "turtlesim",
 )
 
 

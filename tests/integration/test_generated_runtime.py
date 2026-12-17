@@ -94,3 +94,15 @@ def test_reentrant_node_uses_multithreaded_executor(load):
     module, _ = load(src, "n_node.py")
     node = module.NBase()
     assert node.entities[0][1].kwargs["callback_group"] is node._reentrant_group
+
+
+def test_typed_params_node_runs_on_init(load):
+    """Keyword names, durations, lists and structs survive a real start-up."""
+    module, _ = load(str(FIXTURES / "typed_params.node"), "planner_node.py")
+    node = module.PlannerBase()
+    assert node.class_ == "planner"
+    assert node.if_ is True
+    assert node.lambda_ == 3
+    assert node.names == ["a", "b\\c"]
+    assert node.limits == {"lo": 0.0, "hi": 2.0}
+    assert node.timeout.nanoseconds == 1_500_000_000

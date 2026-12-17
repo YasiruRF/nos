@@ -1,0 +1,56 @@
+package nos_examples_types
+version "0.1.0"
+depends: ["rclpy", "geometry_msgs", "std_srvs", "turtlesim"]
+
+# Exercises lists, structs, durations, Python-keyword names, services,
+# actions and reentrant callbacks.
+
+node Planner {
+    parameters {
+        waypoints: list<float> = [0.5, 1.0, 1.5]
+        names: list<string> = ["a", "b\\c"]
+        class: string = "planner"
+        if: bool = true
+        lambda: int = 3 @range(0, 2 * 5)
+        timeout: duration = 1.5s
+        limits: struct { lo: float = 0.0  hi: float = 2.0 }
+    }
+
+    subscriptions {
+        target: geometry_msgs::Point @topic("target") @reentrant
+    }
+
+    publications {
+        path: geometry_msgs::PoseArray @topic("path")
+    }
+
+    services {
+        reset: std_srvs::Trigger @service("reset")
+        spawner: turtlesim::Spawn @service("spawn") @client
+    }
+
+    actions {
+        rotate: turtlesim::RotateAbsolute
+    }
+
+    on_init -> {
+        self.get_logger().info(f"class={${class}} lambda={${lambda}} timeout={${timeout}}")
+        self.get_logger().info(f"waypoints={${waypoints}} names={${names}}")
+        self.get_logger().info(f"limits=({${limits.lo}}, {${limits.hi}})")
+        self.plan([Point(), Point()], 2, [[1.0], [2.0, 3.0]])
+    }
+
+    on plan(points: list<geometry_msgs::Point>, def: int, grid: list<list<float>>) -> {
+        self.get_logger().info(f"planning {len(points)} points with def={def_} grid={grid}")
+    }
+
+    on target_received(msg: geometry_msgs::Point) -> {
+        self.get_logger().info("target received")
+    }
+
+    on reset_request(req: std_srvs::Trigger, res: std_srvs::Trigger) -> {
+        res.success = True
+        res.message = "reset"
+        return res
+    }
+}
