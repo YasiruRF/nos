@@ -120,3 +120,107 @@ launch L {
         code = compile_launch(src)
         assert "package='nav2_lifecycle_manager'" in code
         assert "package='lifecycle_manager'" not in code
+
+
+class _Stub:
+    """Records the call it stands in for."""
+
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+
+
+def _run_launch_with_stubs(code: str):
+    """Execute a generated launch file against stand-ins for the launch packages."""
+    import sys
+    import types
+
+    names = {
+        "launch": ["LaunchDescription"],
+        "launch.actions": ["DeclareLaunchArgument", "GroupAction", "IncludeLaunchDescription"],
+        "launch.conditions": ["IfCondition", "UnlessCondition"],
+        "launch.substitutions": ["LaunchConfiguration", "PythonExpression"],
+        "launch.launch_description_sources": ["PythonLaunchDescriptionSource"],
+        "launch_ros.actions": ["Node", "ComposableNodeContainer", "PushRosNamespace"],
+        "launch_ros.descriptions": ["ComposableNode"],
+        "launch_ros.substitutions": ["FindPackageShare"],
+    }
+    saved = {m: sys.modules.get(m) for m in names}
+    try:
+        for module, classes in names.items():
+            mod = types.ModuleType(module)
+            for cls in classes:
+                setattr(mod, cls, type(cls, (_Stub,), {}))
+            sys.modules[module] = mod
+        namespace: dict = {}
+        exec(compile(code, "launch.py", "exec"), namespace)
+        return namespace["generate_launch_description"]()
+    finally:
+        for module, old in saved.items():
+            if old is None:
+                sys.modules.pop(module, None)
+            else:
+                sys.modules[module] = old
+
+
+def _condition_result(condition, values):
+    """Resolve a condition the way launch would, for the given argument values."""
+    inner = condition.args[0]
+    if type(inner).__name__ == "LaunchConfiguration":
+        text = values[inner.args[0]]
+    elif type(inner).__name__ == "PythonExpression":
+        text = repr(
+            eval(  # noqa: S307 - evaluating the generated expression is the point
+                "".join(values[p.args[0]] if type(p).__name__ == "LaunchConfiguration" else p for p in inner.args[0])
+            )
+        ).lower()
+    else:
+        text = inner
+    result = text.lower() in ("true", "1")
+    return not result if type(condition).__name__ == "UnlessCondition" else result
+
+
+CONDITIONS = """package a
+node Cam { }
+launch L {
+  arguments {
+    use_sim: bool = false
+    mode: string = "real"
+    speed: float = 1.0
+  }
+  group g @namespace("ns") {
+    a: Cam { } @when(use_sim)
+    b: Cam { } @when(!use_sim)
+    c: Cam { } @when(mode == "sim")
+    d: Cam { } @when(speed > 2.5)
+    e: Cam { } @when(use_sim && mode != "sim")
+    f: Cam { } @when(!(mode == "sim") || speed <= 1)
+  }
+}
+"""
+
+
+class TestLaunchConditions:
+    def _conditions(self, values):
+        description = _run_launch_with_stubs(compile_launch(CONDITIONS))
+        (group,) = [a for a in description.args[0] if type(a).__name__ == "GroupAction"]
+        nodes = [a for a in group.args[0] if type(a).__name__ == "Node"]
+        return {n.kwargs["name"]: _condition_result(n.kwargs["condition"], values) for n in nodes}
+
+    def test_conditions_are_deferred_to_launch_time(self):
+        code = compile_launch(CONDITIONS)
+        assert "IfCondition(use_sim)" in code
+        assert "UnlessCondition(use_sim)" in code
+        assert "PythonExpression([" in code
+
+    def test_defaults(self):
+        got = self._conditions({"use_sim": "false", "mode": "real", "speed": "1.0"})
+        assert got == {"a": False, "b": True, "c": False, "d": False, "e": False, "f": True}
+
+    def test_overrides(self):
+        got = self._conditions({"use_sim": "True", "mode": "sim", "speed": "3"})
+        assert got == {"a": True, "b": False, "c": True, "d": True, "e": False, "f": False}
+
+    def test_mixed(self):
+        got = self._conditions({"use_sim": "true", "mode": "real", "speed": "0.5"})
+        assert got == {"a": True, "b": False, "c": False, "d": False, "e": True, "f": True}

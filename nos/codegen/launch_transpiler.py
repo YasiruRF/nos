@@ -32,6 +32,7 @@ class LaunchTranspiler(CodeGenerator):
         self.launch_counter = 0
         self.package_name = "nos_generated"
         self._arg_names: Set[str] = set()
+        self._launch_args: Dict[str, nodes.ArgumentDecl] = {}
         # node/component type name -> ROS package that provides it
         self._type_packages: Dict[str, str] = {}
 
@@ -119,6 +120,7 @@ class LaunchTranspiler(CodeGenerator):
     def _generate_launch_function(self, launch: nodes.LaunchDecl) -> str:
         """Generate the generate_launch_description function."""
         lines = ["def generate_launch_description():"]
+        self._launch_args = {arg.name: arg for arg in launch.arguments}
 
         lines.append("    actions = []")
         lines.append("")
@@ -227,10 +229,109 @@ class LaunchTranspiler(CodeGenerator):
             args.append(f"remappings=[{pairs}]")
 
         if node.condition:
-            args.append(f"condition=IfCondition({self._expression_to_python(node.condition)})")
+            args.append(f"condition={self._launch_condition(node.condition)}")
 
         body = ",\n            ".join(args)
         return f"Node(\n            {body}\n        )"
+
+    # ------------------------------------------------------------------
+    # Launch-time conditions
+    #
+    # Launch arguments are LaunchConfiguration substitutions while
+    # generate_launch_description() runs, so a composite condition such as
+    # ``mode == "sim"`` must not be evaluated as ordinary Python there.  It is
+    # lowered to a PythonExpression whose parts interleave literal text with
+    # the substitutions; launch resolves them and evaluates the result.
+    # ------------------------------------------------------------------
+
+    _COMPARISONS = {"==", "!=", "<", ">", "<=", ">="}
+    _NUMERIC_KINDS = {"int", "float", "double"}
+
+    def _launch_condition(self, expr: nodes.Expression) -> str:
+        """Python source for the ``condition=`` of a launch action."""
+        if isinstance(expr, nodes.IdentifierExpression):
+            return f"IfCondition({self._escape_identifier(expr.name)})"
+        if (
+            isinstance(expr, nodes.UnaryExpression)
+            and expr.operator == "!"
+            and isinstance(expr.operand, nodes.IdentifierExpression)
+        ):
+            return f"UnlessCondition({self._escape_identifier(expr.operand.name)})"
+        if isinstance(expr, nodes.LiteralExpression) and expr.literal_type == "bool":
+            return f"IfCondition({json.dumps('true' if expr.value else 'false')})"
+        parts = self._merge_parts(self._condition_bool(expr))
+        rendered = ", ".join(repr(text) if kind == "text" else text for kind, text in parts)
+        return f"IfCondition(PythonExpression([{rendered}]))"
+
+    @staticmethod
+    def _merge_parts(parts: List[tuple]) -> List[tuple]:
+        merged: List[tuple] = []
+        for kind, text in parts:
+            if kind == "text" and merged and merged[-1][0] == "text":
+                merged[-1] = ("text", merged[-1][1] + text)
+            else:
+                merged.append((kind, text))
+        return merged
+
+    def _launch_arg_kind(self, name: str) -> Optional[str]:
+        arg = self._launch_args.get(name)
+        if arg is None:
+            return None
+        if isinstance(arg.type, nodes.PrimitiveType):
+            return arg.type.kind.value
+        return "string"
+
+    def _condition_bool(self, expr: nodes.Expression) -> List[tuple]:
+        """Parts of a Python expression that evaluates to a bool at launch time."""
+        if isinstance(expr, nodes.UnaryExpression) and expr.operator == "!":
+            return [("text", "(not ")] + self._condition_bool(expr.operand) + [("text", ")")]
+        if isinstance(expr, nodes.BinaryExpression) and expr.operator in ("&&", "||"):
+            op = " and " if expr.operator == "&&" else " or "
+            return (
+                [("text", "(")]
+                + self._condition_bool(expr.left)
+                + [("text", op)]
+                + self._condition_bool(expr.right)
+                + [("text", ")")]
+            )
+        if isinstance(expr, nodes.BinaryExpression) and expr.operator in self._COMPARISONS:
+            numeric = self._is_numeric(expr.left) or self._is_numeric(expr.right)
+            return (
+                [("text", "(")]
+                + self._condition_value(expr.left, numeric)
+                + [("text", f" {expr.operator} ")]
+                + self._condition_value(expr.right, numeric)
+                + [("text", ")")]
+            )
+        if isinstance(expr, nodes.IdentifierExpression) and expr.name in self._launch_args:
+            return self._condition_value(expr, False, as_bool=True)
+        if isinstance(expr, nodes.LiteralExpression) and expr.literal_type == "bool":
+            return [("text", "True" if expr.value else "False")]
+        return [("text", "bool(")] + self._condition_value(expr, False) + [("text", ")")]
+
+    def _is_numeric(self, expr: nodes.Expression) -> bool:
+        if isinstance(expr, nodes.LiteralExpression):
+            return expr.literal_type in ("int", "float")
+        if isinstance(expr, nodes.IdentifierExpression):
+            return self._launch_arg_kind(expr.name) in self._NUMERIC_KINDS
+        return False
+
+    def _condition_value(self, expr: nodes.Expression, numeric: bool, as_bool: bool = False) -> List[tuple]:
+        """Parts of a Python value; launch arguments arrive as strings."""
+        if isinstance(expr, nodes.IdentifierExpression) and expr.name in self._launch_args:
+            sub = ("sub", self._escape_identifier(expr.name))
+            if as_bool or self._launch_arg_kind(expr.name) == "bool":
+                return [("text", "('")] + [sub] + [("text", "'.lower() in ('true', '1'))")]
+            if numeric:
+                return [("text", "float('")] + [sub] + [("text", "')")]
+            return [("text", "'")] + [sub] + [("text", "'")]
+        if isinstance(expr, nodes.LiteralExpression):
+            if expr.literal_type == "bool":
+                return [("text", "True" if expr.value else "False")]
+            if expr.literal_type == "string":
+                return [("text", repr(expr.value))]
+            return [("text", str(expr.value))]
+        return [("text", self._expression_to_python(expr))]
 
     def _generate_container_action(self, container: nodes.ContainerDecl) -> str:
         """Generate ComposableNodeContainer action."""

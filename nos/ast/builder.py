@@ -468,7 +468,9 @@ class ASTBuilder:
 
         if hasattr(ctx, "STRING_LITERAL") and ctx.STRING_LITERAL() is not None:
             return nodes.LiteralExpression(
-                location=self._loc(ctx), value=self._decode_string(ctx.STRING_LITERAL().getText()), literal_type="string"
+                location=self._loc(ctx),
+                value=self._decode_string(ctx.STRING_LITERAL().getText()),
+                literal_type="string",
             )
 
         if hasattr(ctx, "DURATION_LITERAL") and ctx.DURATION_LITERAL() is not None:
