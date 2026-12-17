@@ -228,17 +228,21 @@ class PythonGenerator(CodeGenerator):
         """Generate property accessors for parameters."""
         lines = []
 
-        def prop(attr: str, ros_name: str) -> None:
+        def prop(attr: str, ros_name: str, type_node: Optional[nodes.Type] = None) -> None:
+            value = f"self.get_parameter('{ros_name}').value"
+            if self._is_duration_type(type_node):
+                # Stored as float seconds (see _parameter_default_to_python).
+                value = f"Duration(nanoseconds=int(round({value} * 1e9)))"
             lines.append("    @property")
             lines.append(f"    def {self._escape_identifier(attr)}(self):")
-            lines.append(f"        return self.get_parameter('{ros_name}').value")
+            lines.append(f"        return {value}")
             lines.append("")
 
         for param in node.parameters:
             if isinstance(param.type, nodes.StructType):
                 # Flattened properties for struct fields, plus a dict for the whole struct
                 for field in param.type.fields:
-                    prop(f"{param.name}_{field.name}", f"{param.name}.{field.name}")
+                    prop(f"{param.name}_{field.name}", f"{param.name}.{field.name}", field.type)
                 items = ", ".join(
                     f"'{f.name}': self.{self._escape_identifier(param.name + '_' + f.name)}" for f in param.type.fields
                 )
@@ -247,7 +251,7 @@ class PythonGenerator(CodeGenerator):
                 lines.append(f"        return {{{items}}}")
                 lines.append("")
             else:
-                prop(param.name, param.name)
+                prop(param.name, param.name, param.type)
 
         return "\n".join(lines)
 
@@ -295,14 +299,16 @@ class PythonGenerator(CodeGenerator):
                     default_value = "None"
                     initializer = param.default_value
                     if isinstance(initializer, nodes.StructInitializerExpression) and field.name in initializer.fields:
-                        default_value = self._expression_to_python(initializer.fields[field.name])
+                        default_value = self._parameter_default_to_python(initializer.fields[field.name])
                     elif field.default_value is not None:
-                        default_value = self._expression_to_python(field.default_value)
+                        default_value = self._parameter_default_to_python(field.default_value)
 
                     lines.append(f"        self.declare_parameter('{param_name}', {default_value})")
             else:
                 param_name = param.name
-                default_value = self._expression_to_python(param.default_value) if param.default_value else "None"
+                default_value = (
+                    self._parameter_default_to_python(param.default_value) if param.default_value else "None"
+                )
 
                 descriptor = ""
                 if param.constraints:
@@ -313,6 +319,24 @@ class PythonGenerator(CodeGenerator):
                 lines.append(f"        self.declare_parameter('{param_name}', {default_value}{descriptor})")
 
         return "\n".join(lines)
+
+    @staticmethod
+    def _is_duration_type(type_node: Optional[nodes.Type]) -> bool:
+        return isinstance(type_node, nodes.PrimitiveType) and type_node.kind.value == "duration"
+
+    def _parameter_default_to_python(self, expr: Optional[nodes.Expression]) -> str:
+        """Like _expression_to_python, but valid as a ROS 2 parameter value.
+
+        ROS 2 parameters only hold bool/int/float/str/bytes and arrays of them,
+        so rclpy rejects a ``Duration`` default.  Duration literals are declared
+        as float seconds instead; the property converts them back.
+        """
+        if isinstance(expr, nodes.LiteralExpression) and expr.literal_type == "duration":
+            match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(s|ms|us|ns)", str(expr.value))
+            if match:
+                scale = {"s": 1, "ms": 1e-3, "us": 1e-6, "ns": 1e-9}[match.group(2)]
+                return repr(float(match.group(1)) * scale)
+        return self._expression_to_python(expr)
 
     def _generate_parameter_constraints(self, param: nodes.ParameterDecl) -> str:
         """Generate parameter constraint descriptor."""

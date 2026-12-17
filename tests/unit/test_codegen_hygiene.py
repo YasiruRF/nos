@@ -99,9 +99,11 @@ node N {
         for name in ("QoSProfile", "ParameterDescriptor", "Duration", "List", "Any"):
             assert name not in code
 
-    def test_duration_default_is_importable_expression(self):
-        code = node_source(compile_ok("package a\nnode N { parameters { d: duration = 5s } }"))
-        assert "Duration(seconds=5)" in code
+    def test_duration_parameter_default_is_float_seconds(self):
+        # rclpy rejects a Duration as a parameter value; the property converts back.
+        code = node_source(compile_ok("package a\nnode N { parameters { d: duration = 500ms } }"))
+        assert "self.declare_parameter('d', 0.5)" in code
+        assert "return Duration(nanoseconds=int(round(self.get_parameter('d').value * 1e9)))" in code
         assert "from rclpy.duration import Duration" in code
 
     def test_reentrant_uses_multithreaded_executor(self):

@@ -72,6 +72,11 @@ class FakeNode:
 
     # parameters
     def declare_parameter(self, name, value=None, descriptor=None):
+        # Like rclpy: only bool/int/float/str/bytes and lists of them.
+        allowed = (bool, int, float, str, bytes)
+        items = value if isinstance(value, (list, tuple)) else [value]
+        if not all(v is None or isinstance(v, allowed) for v in items):
+            raise TypeError(f"invalid parameter value for {name!r}: {value!r}")
         self._parameters[name] = value
         return FakeParameter(value)
 

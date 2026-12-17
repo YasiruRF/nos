@@ -51,7 +51,7 @@ class PlannerBase(NOSLifecycleNode):
 
     @property
     def timeout(self):
-        return self.get_parameter('timeout').value
+        return Duration(nanoseconds=int(round(self.get_parameter('timeout').value * 1e9)))
 
     @property
     def gains(self):
@@ -64,7 +64,7 @@ class PlannerBase(NOSLifecycleNode):
         self.declare_parameter('enabled', True)
         self.declare_parameter('limits.vmax', 1.0)
         self.declare_parameter('limits.vmin', 0.0)
-        self.declare_parameter('timeout', Duration(seconds=2.5))
+        self.declare_parameter('timeout', 2.5)
         self.declare_parameter('gains', [1.0, 2.0])
 
     def _setup_communications(self):
