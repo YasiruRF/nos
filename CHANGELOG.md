@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Generated `package.xml` files used the maintainer address `nos@local`, which package.xml validation
+  rejects (an `ament_cmake` build fails on it); the default is now `nos@example.com`.
 - Binary, member-access, index, call and unary expressions collapsed to their first operand.
 - `list<T>` types and interface declarations crashed the AST builder.
 - Launch files: `include` with args was a SyntaxError, declared arguments were never added to

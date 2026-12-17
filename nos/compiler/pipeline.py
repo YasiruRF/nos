@@ -69,6 +69,11 @@ def package_dependencies(ast: Optional[nodes.ASTNode]) -> List[str]:
     return found
 
 
+# package.xml validation (catkin_pkg, used by ament_cmake and rosdep) rejects
+# addresses without a dotted domain such as "nos@local".
+DEFAULT_MAINTAINER_EMAIL = "nos@example.com"
+
+
 class NOSSyntaxError(Exception):
     """Syntax error in NOS source.
 
@@ -497,7 +502,7 @@ class CompilerPipeline:
 
         version = result.package_version or "0.0.1"
         maintainer = self.options.get("maintainer", "NOS")
-        maintainer_email = self.options.get("maintainer_email", "nos@local")
+        maintainer_email = self.options.get("maintainer_email", DEFAULT_MAINTAINER_EMAIL)
 
         # `depends:` plus the interface packages the nodes use are rosdep keys
         exec_depends = ["rclpy"] + [d for d in result.dependencies if d != "rclpy"]
@@ -601,7 +606,7 @@ setup(
         dependencies = [d for d in result.dependencies if d != package_name]
         version = result.package_version or "0.0.1"
         maintainer = self.options.get("maintainer", "NOS")
-        maintainer_email = self.options.get("maintainer_email", "nos@local")
+        maintainer_email = self.options.get("maintainer_email", DEFAULT_MAINTAINER_EMAIL)
 
         find_packages = "".join(f"find_package({d} REQUIRED)\n" for d in dependencies)
         files_block = "".join(f'  "{d}"\n' for d in definitions)

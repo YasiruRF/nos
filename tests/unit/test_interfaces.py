@@ -1,11 +1,15 @@
 """message / service / action declarations become ROS 2 interface definitions (#14)."""
 
+import re
 from pathlib import Path
 
 import pytest
 
 from nos.compiler.pipeline import CompilationResult, CompilerPipeline
 from nos.semantic import SemanticAnalyzer
+
+# The address check catkin_pkg runs on package.xml (ament_cmake fails the build on it).
+CATKIN_EMAIL = re.compile(r"^[-a-zA-Z0-9_%+]+(\.[-a-zA-Z0-9_%+]+)*@[-a-zA-Z0-9%]+(\.[-a-zA-Z0-9%]+)*\.[a-zA-Z]{2,}$")
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "robot_interfaces.node"
 
@@ -140,6 +144,15 @@ class TestPackage:
         assert pipeline.write_outputs(result, str(tmp_path)), result.errors
         cmake = (tmp_path / "ros2_ws" / "src" / "solo" / "CMakeLists.txt").read_text()
         assert "DEPENDENCIES" not in cmake
+
+    @pytest.mark.parametrize("src", ["package p\nmessage M @id(1) { x: int }", "package p\nnode N { }"])
+    def test_default_maintainer_email_passes_package_xml_validation(self, tmp_path, src):
+        pipeline = CompilerPipeline({"auto_build": False})
+        result = pipeline.compile_string(src, "p.node")
+        assert pipeline.write_outputs(result, str(tmp_path)), result.errors
+        xml = (tmp_path / "ros2_ws" / "src" / "p" / "package.xml").read_text()
+        email = re.search(r'<maintainer email="([^"]*)"', xml).group(1)
+        assert CATKIN_EMAIL.match(email), email
 
     def test_merging_interfaces_with_nodes_is_an_error(self):
         pipeline = CompilerPipeline()
