@@ -745,6 +745,8 @@ class PythonCodeSanitizer:
         ``self.gripper.open()`` (attributes) and words inside strings or
         comments are not matched.
         """
+        aliases = self._import_aliases(tree)
+        bound = self._bound_names(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Name):
                 if node.id in self.DANGEROUS_BUILTINS:
@@ -773,14 +775,20 @@ class PythonCodeSanitizer:
                         node,
                     )
                 elif name in ("getattr", "setattr", "delattr", "hasattr"):
-                    self._check_dynamic_attribute(node, name)
+                    self._check_dynamic_attribute(node, name, aliases, bound)
                 elif name == "type" and len(node.args) == 3:
                     self._error(
                         f"Security Error: Dynamic class creation with type() detected at " f"line {node.lineno}.", node
                     )
 
-    def _check_dynamic_attribute(self, node: ast.Call, func: str) -> None:
-        """getattr/setattr/delattr must name the attribute with a safe string literal."""
+    def _check_dynamic_attribute(
+        self, node: ast.Call, func: str, aliases: Optional[dict] = None, bound: Optional[Set[str]] = None
+    ) -> None:
+        """getattr/setattr/delattr must name the attribute with a safe string literal.
+
+        ``getattr(np, 'loadtxt')`` is checked against the module block-list the
+        same way ``np.loadtxt`` is.
+        """
         if len(node.args) < 2:
             return
         attr = node.args[1]
@@ -801,6 +809,20 @@ class PythonCodeSanitizer:
                 f"Security Error: {func}() of dangerous attribute '{attr.value}' detected " f"at line {node.lineno}.",
                 node,
             )
+        else:
+            target = node.args[0]
+            base = target.id if isinstance(target, ast.Name) else None
+            if base is None:
+                return
+            module = (aliases or {}).get(base) or (
+                base if base in self.MODULE_BLOCKED_ATTRS and base not in (bound or set()) else None
+            )
+            if module and attr.value in self.MODULE_BLOCKED_ATTRS.get(module, ()):
+                self._error(
+                    f"Security Error: {func}() of '{module}.{attr.value}' is blocked at line "
+                    f"{node.lineno} (file, code-object or reflection access).",
+                    node,
+                )
 
     def _module_allowed(self, name: str) -> bool:
         """True if ``name`` (a full dotted module name) is on the allow-list."""

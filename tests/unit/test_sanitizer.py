@@ -160,6 +160,23 @@ class TestDangerousBuiltins:
         result = sanitizer.validate(dangerous_code)
         assert result.is_safe is False
 
+    @pytest.mark.parametrize(
+        "dangerous_code",
+        [
+            "import numpy as np\ngetattr(np, 'loadtxt')('/etc/passwd', dtype=str)",
+            "import json\ngetattr(json, 'codecs').open('/etc/passwd')",
+            "import operator\ngetattr(operator, 'attrgetter')('__cl' + 'ass__')(())",
+            "import io\nf = getattr(io, 'open')",
+        ],
+    )
+    def test_getattr_respects_module_block_list(self, dangerous_code):
+        result = PythonCodeSanitizer(strict_mode=True).validate(dangerous_code)
+        assert result.is_safe is False
+
+    def test_getattr_of_allowed_module_attribute_is_fine(self):
+        result = PythonCodeSanitizer(strict_mode=True).validate("import math\nf = getattr(math, 'sqrt')")
+        assert result.is_safe is True
+
 
 class TestSensitiveImports:
     """Tests for blocking imports of sensitive modules."""
