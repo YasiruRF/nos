@@ -52,7 +52,11 @@ class TestExpressions:
         assert default_of("f(1, 2)") == "f(1, 2)"
 
     def test_literals(self):
-        assert default_of('"a\\"b"', "string") == '"a\\\\\\"b"' or default_of('"x"', "string") == '"x"'
+        assert default_of('"x"', "string") == '"x"'
+        # NOS escapes are decoded, then re-escaped for Python: "a\"b" is a"b.
+        assert default_of('"a\\"b"', "string") == '"a\\"b"'
+        assert default_of('"a\\\\b"', "string") == '"a\\\\b"'
+        assert default_of('"tab\\there"', "string") == '"tab\\there"'
         assert default_of("[1, 2]", "list<int>") == "[1, 2]"
         assert default_of("30.5s", "duration") == "Duration(seconds=30.5)"
         assert default_of("100ms", "duration") == "Duration(milliseconds=100)"

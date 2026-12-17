@@ -468,7 +468,7 @@ class ASTBuilder:
 
         if hasattr(ctx, "STRING_LITERAL") and ctx.STRING_LITERAL() is not None:
             return nodes.LiteralExpression(
-                location=self._loc(ctx), value=self._strip_quotes(ctx.STRING_LITERAL().getText()), literal_type="string"
+                location=self._loc(ctx), value=self._decode_string(ctx.STRING_LITERAL().getText()), literal_type="string"
             )
 
         if hasattr(ctx, "DURATION_LITERAL") and ctx.DURATION_LITERAL() is not None:
@@ -1459,6 +1459,28 @@ class ASTBuilder:
         if hasattr(ctx, "getText"):
             return ctx.getText()
         return str(ctx)
+
+    _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", '"': '"', "'": "'", "\\": "\\"}
+
+    def _decode_string(self, text: str) -> str:
+        """Strip the quotes of a string literal and decode its escape sequences.
+
+        ``"a\\"b"`` is the three characters ``a"b``.  Unknown escapes such as
+        ``\\d`` keep their backslash.
+        """
+        body = self._strip_quotes(text)
+        out = []
+        i = 0
+        while i < len(body):
+            ch = body[i]
+            if ch == "\\" and i + 1 < len(body):
+                nxt = body[i + 1]
+                out.append(self._ESCAPES.get(nxt, "\\" + nxt))
+                i += 2
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
 
     def _strip_quotes(self, text: str) -> str:
         """Strip quotes from string literal."""
